@@ -30,6 +30,7 @@ tests/test_shooting_house_somente_leitura.py.
 import argparse
 import time
 from datetime import datetime
+from typing import Callable, Optional
 
 from domain.clube_tiro import motor_filiados
 from domain.clube_tiro.sincronizar_modalidades import (
@@ -63,32 +64,60 @@ def sincronizar_lista(empresa_id: str) -> dict:
     return {"erro": None, "total": len(filiados)}
 
 
-def _consultar_com_espera(cpf: str) -> dict:
-    """Uma consulta; no limite de chamadas (429) espera e tenta UMA vez de
-    novo. Segundo 429 seguido sobe: a API está pedindo para parar, e
-    continuar martelando só gastaria a rodada em falhas."""
-    try:
-        return consultar_habitualidade(cpf)
-    except ShootingHouseLimiteExcedido as e:
-        time.sleep(segundos_de_espera_429(e, 0))
-        return consultar_habitualidade(cpf)
+# Limite de chamadas (2026-12-15): em vez de desistir no segundo 429, a rodada
+# espera o que o servidor pediu (Retry-After) e CONTINUA. Cada consulta tenta
+# até TENTATIVAS_429_POR_CONSULTA vezes, e a rodada inteira tem um orçamento de
+# espera: passou dele, a API está pedindo muito mais que um respiro, e a rodada
+# para (quem faltou segue na frente da fila).
+TENTATIVAS_429_POR_CONSULTA = 4
+ORCAMENTO_ESPERA_RODADA_SEGUNDOS = 15 * 60
 
 
-def sincronizar_habitualidades(empresa_id: str, limite: int) -> dict:
+def _consultar_com_espera(cpf: str, espera_total: Optional[dict] = None,
+                          registrar: Optional[Callable[[str], None]] = None) -> dict:
+    """Uma consulta; no limite de chamadas (429) espera e tenta de novo.
+    `espera_total` ({"segundos": n}) acumula quanto a rodada já esperou.
+    O que vai para `registrar` é só número (Retry-After, espera): a mensagem
+    de erro da API não entra, e CPF nenhum aparece."""
+    espera_total = espera_total if espera_total is not None else {"segundos": 0}
+    tentativa = 0
+    while True:
+        try:
+            return consultar_habitualidade(cpf)
+        except ShootingHouseLimiteExcedido as e:
+            espera = segundos_de_espera_429(e, tentativa)
+            ultima = tentativa + 1 >= TENTATIVAS_429_POR_CONSULTA
+            if ultima or espera_total["segundos"] + espera > ORCAMENTO_ESPERA_RODADA_SEGUNDOS:
+                raise
+            if registrar:
+                registrar(
+                    "limite de chamadas (429): Retry-After "
+                    f"{e.espera if e.espera else 'não informado'}; "
+                    f"esperando {espera:.0f}s (tentativa {tentativa + 1} de "
+                    f"{TENTATIVAS_429_POR_CONSULTA})."
+                )
+            time.sleep(espera)
+            espera_total["segundos"] += espera
+            tentativa += 1
+
+
+def sincronizar_habitualidades(empresa_id: str, limite: int,
+                               registrar: Optional[Callable[[str], None]] = None) -> dict:
     alvos = motor_filiados.proximos_a_sincronizar(empresa_id, limite)
     resultado = {"consultados": 0, "falhas": 0, "sem_participacao": 0,
-                 "interrompida_por_limite": False}
+                 "interrompida_por_limite": False, "esperou_segundos": 0}
+    espera_total = {"segundos": 0}
 
     for indice, filiado in enumerate(alvos):
         if indice:
             time.sleep(PAUSA_SEGUNDOS)
         try:
-            habitualidade = _consultar_com_espera(filiado["cpf"])
+            habitualidade = _consultar_com_espera(filiado["cpf"], espera_total, registrar)
         except ShootingHouseLimiteExcedido:
-            # Limite de chamadas, duas vezes seguidas: a rodada PARA, e a
-            # pessoa NÃO é marcada como falha (a falha dela seria a nossa
-            # pressa, não um problema dela). Quem ainda não foi consultado
-            # continua na frente da fila na próxima rodada.
+            # Limite de chamadas sem trégua (tentativas ou orçamento de espera
+            # esgotados): a rodada PARA, e a pessoa NÃO é marcada como falha
+            # (a falha dela seria a nossa pressa, não um problema dela). Quem
+            # ainda não foi consultado continua na frente da fila.
             resultado["interrompida_por_limite"] = True
             break
         except ShootingHouseIndisponivel as e:
@@ -112,26 +141,40 @@ def sincronizar_habitualidades(empresa_id: str, limite: int) -> dict:
         if participacoes == 0:
             resultado["sem_participacao"] += 1
 
+    resultado["esperou_segundos"] = int(espera_total["segundos"])
     return resultado
 
 
-def sincronizar(empresa_id: str, limite: int = LIMITE_PADRAO, somente_lista: bool = False) -> dict:
-    lista = sincronizar_lista(empresa_id)
-    # O catálogo de modalidades pega carona: é UMA chamada, sem CPF
-    # nenhum envolvido, e assim ele fica fresco sem precisar de uma
-    # segunda Tarefa Agendada. Falha dele não derruba a rodada -- a
-    # função devolve o erro em vez de levantar.
-    modalidades = sincronizar_modalidades(empresa_id)
+def sincronizar(empresa_id: str, limite: int = LIMITE_PADRAO, somente_lista: bool = False,
+                com_lista: bool = True,
+                registrar: Optional[Callable[[str], None]] = None) -> dict:
+    """`com_lista=False` pula a lista de filiados (e o catálogo de
+    modalidades, que vai de carona nela): é o que a rodada de fundo usa na
+    maior parte do dia (2026-12-15). A lista são dezenas de páginas em
+    sequência, e foi logo depois dela que o Shooting House passou a recusar as
+    consultas de habitualidade (429 depois de 6 consultas). Rodar a lista uma
+    vez por dia, e a habitualidade sem ela, deixa as consultas com o limite
+    inteiro. `lista["pulada"]` distingue "não consultei" de "consultei e
+    veio vazia"."""
     if somente_lista:
-        return {"lista": lista, "habitualidade": None, "modalidades": modalidades}
-    # Lista que não veio NÃO impede a rodada de habitualidade (2026-12-15):
-    # as duas são chamadas diferentes à API, e a rotação trabalha em cima
-    # dos filiados que já estão no banco. Antes, um erro na lista (que é a
-    # chamada mais pesada e a mais sujeita a falhar) suspendia a habitualidade
-    # inteira, e o retrato do clube envelhecia por semanas sem ninguém ver.
-    # O erro da lista continua no resultado, e quem chama decide o que dizer.
-    return {"lista": lista, "modalidades": modalidades,
-            "habitualidade": sincronizar_habitualidades(empresa_id, limite)}
+        lista = sincronizar_lista(empresa_id)
+        return {"lista": lista, "habitualidade": None,
+                "modalidades": sincronizar_modalidades(empresa_id)}
+
+    # Habitualidade ANTES da lista: a lista é a chamada mais pesada, e ela
+    # não deve gastar o limite que as consultas por CPF vão precisar. Lista que
+    # não veio NÃO impede a habitualidade (2026-12-15): as duas são chamadas
+    # diferentes, e a rotação trabalha em cima de quem já está no banco.
+    habitualidade = sincronizar_habitualidades(empresa_id, limite, registrar)
+    if not com_lista:
+        return {"lista": {"erro": None, "total": None, "pulada": True},
+                "modalidades": {}, "habitualidade": habitualidade}
+    lista = sincronizar_lista(empresa_id)
+    # O catálogo de modalidades pega carona: é UMA chamada, sem CPF nenhum
+    # envolvido. Falha dele não derruba a rodada -- a função devolve o erro
+    # em vez de levantar.
+    modalidades = sincronizar_modalidades(empresa_id)
+    return {"lista": lista, "modalidades": modalidades, "habitualidade": habitualidade}
 
 
 def main() -> int:
