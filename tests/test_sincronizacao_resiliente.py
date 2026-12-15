@@ -215,3 +215,90 @@ def test_migracao_em_banco_sem_tabela_filiado_pula_sem_derrubar(tmp_path, monkey
     monkeypatch.setattr(motor_filiados, "DOMAIN_DB", str(tmp_path / "vazio.db"))
 
     assert migrar() == {"coluna_criada": False}
+
+
+# --------------------------------------------------------------------
+# Limite de chamadas (HTTP 429): a causa real de a lista não vir
+# --------------------------------------------------------------------
+
+class _Resposta:
+    def __init__(self, status, corpo=None, cabecalhos=None):
+        self.status_code = status
+        self._corpo = corpo or {}
+        self.headers = cabecalhos or {}
+        self.ok = 200 <= status < 300
+        self.is_redirect = False
+        self.is_permanent_redirect = False
+
+    def json(self):
+        return self._corpo
+
+
+def test_429_vira_excecao_propria_com_o_retry_after(monkeypatch):
+    from integracoes import shooting_house as sh
+
+    monkeypatch.setattr(sh.requests, "get",
+                        lambda *a, **k: _Resposta(429, cabecalhos={"Retry-After": "12"}))
+
+    with pytest.raises(sh.ShootingHouseLimiteExcedido) as erro:
+        sh._chamar_api("/qualquer")
+
+    assert erro.value.espera == 12
+    assert isinstance(erro.value, ShootingHouseIndisponivel)   # quem já trata "não sei" continua tratando
+    assert "429" in str(erro.value)
+
+
+def test_pagina_da_lista_que_leva_429_espera_e_tenta_de_novo(monkeypatch):
+    from integracoes import shooting_house as sh
+
+    respostas = iter([_Resposta(429), _Resposta(200, {"data": [], "meta": {"pagination": {
+        "current_page": 1, "total_pages": 1}}})])
+    esperas = []
+    monkeypatch.setattr(sh.requests, "get", lambda *a, **k: next(respostas))
+    monkeypatch.setattr(sh.time, "sleep", esperas.append)
+
+    assert sh._listar_por_status(ativos=True) == []
+    assert esperas == [sh.ESPERA_PADRAO_429_SEGUNDOS]
+
+
+def test_429_sem_fim_desiste_depois_das_tentativas(monkeypatch):
+    from integracoes import shooting_house as sh
+
+    chamadas = []
+    monkeypatch.setattr(sh.requests, "get",
+                        lambda *a, **k: chamadas.append(1) or _Resposta(429))
+    monkeypatch.setattr(sh.time, "sleep", lambda s: None)
+
+    with pytest.raises(sh.ShootingHouseLimiteExcedido):
+        sh._listar_por_status(ativos=True)
+
+    assert len(chamadas) == sh.TENTATIVAS_429
+
+
+def test_espera_nunca_passa_do_teto():
+    from integracoes import shooting_house as sh
+
+    erro = sh.ShootingHouseLimiteExcedido("x", espera=3600)
+    assert sh.segundos_de_espera_429(erro, 0) == sh.ESPERA_MAXIMA_429_SEGUNDOS
+
+
+def test_rodada_para_no_limite_sem_marcar_ninguem_como_falha(dominio, monkeypatch):
+    from integracoes import shooting_house as sh
+
+    a, b, c = _ids(3)
+    monkeypatch.setattr(sincronizar_habitualidade, "PAUSA_SEGUNDOS", 0)
+    monkeypatch.setattr(sincronizar_habitualidade.time, "sleep", lambda s: None)
+
+    def consulta(cpf):
+        if cpf.endswith("2"):
+            raise sh.ShootingHouseLimiteExcedido("429", espera=1)
+        return {"habitualidades": {}}
+
+    monkeypatch.setattr(sincronizar_habitualidade, "consultar_habitualidade", consulta)
+
+    saida = sincronizar_habitualidade.sincronizar_habitualidades(EMPRESA_A, 10)
+
+    assert saida["interrompida_por_limite"] is True
+    assert saida["consultados"] == 1               # só o primeiro
+    assert saida["falhas"] == 0                    # e ninguém virou "falha"
+    assert motor_filiados.resumo_do_clube(EMPRESA_A)["com_erro"] == 0

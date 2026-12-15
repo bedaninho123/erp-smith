@@ -22,6 +22,7 @@ dado simulado com "simulado": True -- permite testar o resto do
 pipeline sem depender do suporte do Shooting House liberar acesso.
 """
 import re
+import time
 from datetime import datetime
 from typing import Optional
 
@@ -52,6 +53,20 @@ class ShootingHouseIndisponivel(Exception):
     do que não responder. Quem trata isso é motor_ia/consultor.py, que
     marca a fonte como indisponível e faz o atendimento ir pra um
     humano."""
+
+class ShootingHouseLimiteExcedido(ShootingHouseIndisponivel):
+    """HTTP 429: o Shooting House pediu para esperar. É uma subclasse de
+    ShootingHouseIndisponivel -- todo código que já trata "não sei" continua
+    tratando --, mas quem faz sincronização em massa distingue: limite de
+    chamadas pede ESPERAR e tentar de novo, não marcar a pessoa como falha
+    (2026-12-15: a lista de filiados voltou 429 e, sem tratamento, a rodada
+    inteira de habitualidade era descartada). `espera` é o Retry-After do
+    servidor em segundos, ou None se ele não disse."""
+
+    def __init__(self, mensagem: str, espera: Optional[float] = None):
+        super().__init__(mensagem)
+        self.espera = espera
+
 
 
 def _limpar_cpf(cpf: str) -> str:
@@ -116,6 +131,15 @@ def _chamar_api(caminho: str, params: Optional[dict] = None) -> dict:
         raise ShootingHouseIndisponivel(
             "Shooting House respondeu 404 para esta consulta (atirador não "
             "encontrado ou endpoint mudou)."
+        )
+    if resposta.status_code == 429:
+        # Sem dormir aqui: _chamar_api também atende o Portal, em requisição
+        # de cliente esperando. Quem sincroniza em massa espera por conta
+        # própria (ver _chamar_api_com_espera).
+        retry_after = (resposta.headers.get("Retry-After") or "").strip()
+        raise ShootingHouseLimiteExcedido(
+            "Shooting House respondeu HTTP 429 (limite de chamadas).",
+            espera=float(retry_after) if retry_after.isdigit() else None,
         )
     if not resposta.ok:
         raise ShootingHouseIndisponivel(
@@ -782,6 +806,36 @@ def listar_filiados(somente_ativos: bool = True) -> list[dict]:
     return _listar_por_status(ativos=True) + _listar_por_status(ativos=False)
 
 
+# Sincronização em massa (2026-12-15): a lista são dezenas de páginas em
+# sequência e o Shooting House respondeu 429 no meio dela, descartando a
+# lista inteira. Respiro entre páginas e espera com nova tentativa no 429.
+PAUSA_ENTRE_PAGINAS_SEGUNDOS = 0.5
+ESPERA_PADRAO_429_SEGUNDOS = 20
+ESPERA_MAXIMA_429_SEGUNDOS = 90
+TENTATIVAS_429 = 4
+
+
+def segundos_de_espera_429(erro: "ShootingHouseLimiteExcedido", tentativa: int) -> float:
+    """Quanto esperar antes de tentar de novo: o que o servidor pediu, ou
+    uma espera que cresce a cada tentativa; nunca mais que o teto, para uma
+    rodada não ficar presa em silêncio."""
+    base = erro.espera if erro.espera else ESPERA_PADRAO_429_SEGUNDOS * (tentativa + 1)
+    return min(base, ESPERA_MAXIMA_429_SEGUNDOS)
+
+
+def _chamar_api_com_espera(caminho: str, params: Optional[dict] = None) -> dict:
+    """Como _chamar_api, mas espera e repete quando o limite de chamadas é
+    excedido. SÓ para rotina de fundo -- bloquearia uma requisição de
+    cliente. Esgotadas as tentativas, o último 429 sobe."""
+    for tentativa in range(TENTATIVAS_429):
+        try:
+            return _chamar_api(caminho, params)
+        except ShootingHouseLimiteExcedido as e:
+            if tentativa == TENTATIVAS_429 - 1:
+                raise
+            time.sleep(segundos_de_espera_429(e, tentativa))
+
+
 def _listar_por_status(ativos: bool) -> list[dict]:
     filiados = []
     # Não dá pra saber, pela PRIMEIRA resposta, se o parâmetro `page`
@@ -794,7 +848,9 @@ def _listar_por_status(ativos: bool) -> list[dict]:
     ultima_pagina_vista = 0
     while True:
         parametros = {"status": 1 if ativos else 0, "page": pagina}
-        resposta = _chamar_api("/registers/shooters/paginate", parametros)
+        if pagina > 1:
+            time.sleep(PAUSA_ENTRE_PAGINAS_SEGUNDOS)
+        resposta = _chamar_api_com_espera("/registers/shooters/paginate", parametros)
 
         if isinstance(resposta, list):
             lote, tem_proxima = resposta, False
