@@ -222,6 +222,14 @@ def _rodada_habitualidade() -> None:
     um clube vazio, e sem dizer o que o Shooting House respondeu. O texto
     do erro já sai limpo de _chamar_api (sem CPF nem credencial).
 
+    Começo e fim da rodada vão para o log (2026-12-15): ela só escrevia ao
+    terminar, e uma rodada de vários minutos (ou uma presa numa chamada)
+    era indistinguível de uma rotina que nem começou.
+
+    Lista que não veio não impede a habitualidade (a rodada segue com os
+    filiados já guardados), mas continua sem bater no /saude: o número de
+    filiados ativos está velho, e o /saude dizer isso é o certo.
+
     Batimento no /saude só quando a lista veio e a habitualidade não falhou
     inteira. Chave geral desligada também não bate: o panorama de fato não
     está atualizando, e o /saude dizer isso é o certo."""
@@ -234,6 +242,8 @@ def _rodada_habitualidade() -> None:
         _log("Shooting House em modo simulado -- pulando rodada "
              "(nunca grava habitualidade simulada em filiado real).")
         return
+    inicio = time.time()
+    _log("Rodada iniciada.")
     tudo_certo = True
     for empresa in listar_empresas():
         empresa_id = empresa["empresa_id"]
@@ -245,28 +255,43 @@ def _rodada_habitualidade() -> None:
             traceback.print_exc()
             continue
         lista = saida["lista"]
+        hab = saida["habitualidade"] or {}
         if lista["erro"]:
             tudo_certo = False
             _log(f"{empresa_id}: a lista de filiados não veio -- {lista['erro']} "
-                 f"Habitualidade não consultada nesta rodada.")
-            continue
-        hab = saida["habitualidade"] or {}
-        _log(f"{empresa_id}: lista {lista['total']} filiados, habitualidade "
-             f"consultada em {hab.get('consultados', 0)}, "
-             f"{hab.get('falhas', 0)} falha(s).")
+                 f"A habitualidade seguiu com a lista que já estava salva: "
+                 f"consultada em {hab.get('consultados', 0)}, "
+                 f"{hab.get('falhas', 0)} falha(s).")
+        else:
+            _log(f"{empresa_id}: lista {lista['total']} filiados, habitualidade "
+                 f"consultada em {hab.get('consultados', 0)}, "
+                 f"{hab.get('falhas', 0)} falha(s).")
         if hab.get("falhas") and not hab.get("consultados"):
             tudo_certo = False
         modalidades = saida.get("modalidades") or {}
         if modalidades.get("erro"):
             _log(f"{empresa_id}: catálogo de modalidades não veio -- {modalidades['erro']}")
+    _log(f"Rodada terminada em {time.time() - inicio:.0f}s.")
     if tudo_certo:
         saude.registrar("habitualidade")
 
 
 def _loop_sincronizacao_habitualidade() -> None:
+    """Nunca morre (2026-12-15). Antes, qualquer exceção fora do try de
+    dentro da rodada (importar módulo, listar empresas, banco ocupado)
+    encerrava esta thread em silêncio, e a sincronização só voltava no
+    próximo reinício do serviço -- o painel ficou semanas com o retrato
+    parado sem uma linha de log. Agora a falha é registrada e a rodada
+    seguinte acontece no horário de sempre."""
     time.sleep(_ATRASO_INICIAL_SEGUNDOS)
     while True:
-        _rodada_habitualidade()
+        try:
+            _rodada_habitualidade()
+        except BaseException:
+            # BaseException de propósito: o que mata uma thread de fundo
+            # sem barulho não é só Exception.
+            _log("Rodada falhou inteira; nova tentativa na próxima:")
+            traceback.print_exc()
         time.sleep(_INTERVALO_SEGUNDOS)
 
 
@@ -409,6 +434,8 @@ if __name__ == "__main__":
     print("Migração pausa do envio do Portal:", _migrar_pausa_envio_portal(), flush=True)
     from core.db.migrar_espelho_drive import migrar as _migrar_espelho_drive
     print("Migração cópia de documentos no Drive:", _migrar_espelho_drive(), flush=True)
+    from domain.clube_tiro.db.migrar_tentativa_sincronizacao import migrar as _migrar_tentativa
+    print("Migração tentativa da sincronização:", _migrar_tentativa(), flush=True)
     threading.Thread(target=_loop_sincronizacao_habitualidade, daemon=True).start()
     threading.Thread(target=_loop_espelho_documentos, daemon=True).start()
     threading.Thread(target=_loop_backup, daemon=True).start()

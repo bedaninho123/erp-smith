@@ -101,8 +101,14 @@ def sincronizar(empresa_id: str, limite: int = LIMITE_PADRAO, somente_lista: boo
     # segunda Tarefa Agendada. Falha dele não derruba a rodada -- a
     # função devolve o erro em vez de levantar.
     modalidades = sincronizar_modalidades(empresa_id)
-    if lista["erro"] or somente_lista:
+    if somente_lista:
         return {"lista": lista, "habitualidade": None, "modalidades": modalidades}
+    # Lista que não veio NÃO impede a rodada de habitualidade (2026-12-15):
+    # as duas são chamadas diferentes à API, e a rotação trabalha em cima
+    # dos filiados que já estão no banco. Antes, um erro na lista (que é a
+    # chamada mais pesada e a mais sujeita a falhar) suspendia a habitualidade
+    # inteira, e o retrato do clube envelhecia por semanas sem ninguém ver.
+    # O erro da lista continua no resultado, e quem chama decide o que dizer.
     return {"lista": lista, "modalidades": modalidades,
             "habitualidade": sincronizar_habitualidades(empresa_id, limite)}
 
@@ -126,11 +132,10 @@ def main() -> int:
 
     lista = saida["lista"]
     if lista["erro"]:
-        # Código != 0 para a Tarefa Agendada registrar a falha -- ela roda
-        # sem console, então print() sozinho não deixaria rastro nenhum.
         print(f"FALHA ao listar filiados: {lista['erro']}")
-        return 1
-    print(f"  Filiados na lista: {lista['total']}")
+        print("  (a habitualidade segue com a lista que já estava no banco)")
+    else:
+        print(f"  Filiados na lista: {lista['total']}")
 
     mod = saida.get("modalidades") or {}
     if mod.get("erro"):
@@ -149,7 +154,9 @@ def main() -> int:
         print(f"  Falhas: {hab['falhas']}")
 
     print(f"  Levou {(datetime.now() - inicio).total_seconds():.0f}s.")
-    return 0
+    # Código != 0 para a Tarefa Agendada registrar a falha da lista -- ela
+    # roda sem console, então print() sozinho não deixaria rastro nenhum.
+    return 1 if lista["erro"] else 0
 
 
 if __name__ == "__main__":

@@ -224,6 +224,11 @@ CREATE TABLE filiado (
     participacoes_datas  TEXT,
     sincronizado_em      TEXT,                           -- ISO 8601, NULL = nunca
     sincronizacao_erro   TEXT,                           -- último motivo de falha, NULL = ok
+    -- Última vez que tentamos consultar a pessoa, com ou sem sucesso (2026-12-15).
+    -- Põe quem falha no FIM da fila: sem isto, uma pessoa que sempre falha
+    -- mantém o sincronizado_em antigo, fica sempre à frente e ocupa uma das
+    -- vagas de toda rodada para sempre.
+    sincronizacao_tentativa_em TEXT,
 
     -- ---- vínculo e situação financeira (2026-08-27) ----
     -- Vêm todos da MESMA resposta de GET /registers/shooters/paginate,
