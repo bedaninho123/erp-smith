@@ -4675,15 +4675,36 @@ async function carregarHabitualidade() {
   // O aviso vem antes de qualquer número, de propósito: quem lê a tela
   // precisa saber que isto é um retrato, e de quando ele é, ANTES de
   // decidir alguma coisa com base nele.
+  const maisRecente = resumo.mais_recente
+    ? `Retrato mais recente: ${dataHoraBr(resumo.mais_recente)}`
+    : "Nenhum filiado foi sincronizado ainda";
   const maisAntigo = resumo.mais_antigo
-    ? `Retrato mais antigo desta tela: ${dataHoraBr(resumo.mais_antigo)}.`
-    : "Nenhum filiado foi sincronizado ainda.";
+    ? ` · o mais antigo: ${dataHoraBr(resumo.mais_antigo)}.`
+    : ".";
+  const listaEm = resumo.lista_atualizada_em
+    ? `Lista de filiados atualizada em ${dataHoraBr(resumo.lista_atualizada_em)}.`
+    : "A lista de filiados ainda não foi sincronizada.";
+  // O que está parado e por quê, na própria tela (2026-12-15): o painel
+  // ficou semanas com o retrato de novembro e nada na tela dizia que a
+  // sincronização tinha parado -- só havia a data mais antiga, que poucas
+  // pessoas que sempre falham seguram para trás.
+  const problemas = [];
+  if (resumo.atrasados) {
+    problemas.push(`<b>${resumo.atrasados}</b> filiado(s) ativo(s) sem retrato há mais de 3 dias (ou nunca consultado).`);
+  }
+  if (resumo.com_erro) {
+    const motivos = (resumo.motivos_de_erro || [])
+      .map(m => `${escapeHtml(m.motivo)} (${m.quantos})`).join("; ");
+    problemas.push(`<b>${resumo.com_erro}</b> falharam na última consulta${motivos ? ": " + motivos : ""}.`);
+  }
   // Uma linha, não uma faixa (2026-09-24): a data do retrato continua
   // SEMPRE à vista -- é regra da tela, ver CLAUDE.md --, e a explicação
   // fica a um clique, para quem ainda não sabe o que é o retrato.
-  $("#habitualidade-aviso").innerHTML = `<details class="ajuda-inline">
-      <summary><i class="fas fa-camera mr-1" aria-hidden="true"></i>${escapeHtml(maisAntigo)}
+  $("#habitualidade-aviso").innerHTML = `<details class="ajuda-inline"${problemas.length ? " open" : ""}>
+      <summary><i class="fas fa-camera mr-1" aria-hidden="true"></i>${escapeHtml(maisRecente + maisAntigo)}
         Não é consulta ao vivo.</summary>
+      <p class="mb-1 mt-1">${escapeHtml(listaEm)}</p>
+      ${problemas.map(t => `<p class="mb-1 text-warning">${t}</p>`).join("")}
       <p class="mb-0 mt-1">São contagens de participação nos últimos ${d.janela_meses} meses — o
       sistema <b>não</b> afirma se alguém cumpriu o mínimo legal, porque isso depende do nível
       do CR, que a integração não fornece. Para responder a um filiado, abra a ficha dele
@@ -4745,7 +4766,7 @@ async function carregarHabitualidade() {
       <td>${escapeHtml(f.nome)}${inativo}${tambemCliente}
         ${f.matricula ? `<small class="d-block text-muted mono">${escapeHtml(f.matricula)}</small>` : ""}</td>
       <td class="text-monospace text-nowrap">${f.cpf ? cpfFormatado(f.cpf) : '—'}</td>
-      <td class="text-right" title="${f.sincronizado_em ? "Retrato de " + dataHoraBr(f.sincronizado_em) : "Ainda não consultado"}">${participacoes}</td>
+      <td class="text-right" title="${(f.sincronizado_em ? "Retrato de " + dataHoraBr(f.sincronizado_em) : "Ainda não consultado") + (f.sincronizacao_erro ? " — última consulta falhou: " + f.sincronizacao_erro : "")}">${participacoes}${f.sincronizacao_erro ? ' <i class="fas fa-exclamation-triangle text-warning" aria-label="última consulta falhou"></i>' : ""}</td>
       <td class="text-monospace">${f.ultima_participacao ? dataBr(f.ultima_participacao) : '—'}</td>
       <td class="text-monospace">
         ${f.anuidade_validade ? dataBr(f.anuidade_validade) : '<span class="text-muted">—</span>'}

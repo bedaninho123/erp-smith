@@ -1,0 +1,217 @@
+"""A sincronização do clube que parou em novembro sem deixar rastro
+(2026-12-15). O que estes testes protegem:
+
+- a thread de fundo nunca morre por causa de uma rodada;
+- lista que não veio não suspende a habitualidade;
+- quem sempre falha vai para o fim da fila, em vez de ocupar uma vaga
+  de toda rodada para sempre;
+- a tela recebe a data mais recente, quantos estão atrasados e por quê.
+"""
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from domain.clube_tiro import motor_filiados, sincronizar_habitualidade
+from integracoes.shooting_house import ShootingHouseIndisponivel
+from tests.conftest import EMPRESA_A
+from tests.test_habitualidade_clube import dominio  # noqa: F401  (fixture)
+
+
+def _filiado(n):
+    return {"idatirador": n, "matricula": f"F{n}", "nome": f"Atirador {n}",
+            "cpf": f"{n:011d}", "email": None, "status_filiacao": "Ativo"}
+
+
+def _ids(quantos):
+    return [motor_filiados.salvar_filiado(EMPRESA_A, _filiado(n)) for n in range(1, quantos + 1)]
+
+
+# --------------------------------------------------------------------
+# Fila
+# --------------------------------------------------------------------
+
+def test_quem_falha_vai_para_o_fim_da_fila(dominio):
+    a, b, c = _ids(3)
+    # todos já consultados uma vez; "a" é o mais antigo
+    for fid in (a, b, c):
+        motor_filiados.registrar_habitualidade(EMPRESA_A, fid, 1, "2026-08-01")
+    con = sqlite3.connect(dominio)
+    for fid, dia in ((a, "01"), (b, "02"), (c, "03")):
+        con.execute("UPDATE filiado SET sincronizado_em = ?, sincronizacao_tentativa_em = ? "
+                    "WHERE filiado_id = ?", (f"2026-11-{dia}T10:00:00Z",) * 2 + (fid,))
+    con.commit(); con.close()
+
+    assert [f["filiado_id"] for f in motor_filiados.proximos_a_sincronizar(EMPRESA_A, 3)] == [a, b, c]
+
+    motor_filiados.registrar_habitualidade(EMPRESA_A, a, None, None, erro="HTTP 502")
+
+    # "a" falhou agora: tentativa recente, vai para o fim, mesmo com o
+    # sincronizado_em de novembro continuando o mais antigo.
+    assert [f["filiado_id"] for f in motor_filiados.proximos_a_sincronizar(EMPRESA_A, 3)] == [b, c, a]
+
+
+def test_falha_mantem_o_retrato_anterior_e_nao_mexe_na_data_da_lista(dominio):
+    (a,) = _ids(1)
+    motor_filiados.registrar_habitualidade(EMPRESA_A, a, 7, "2026-08-01")
+    con = sqlite3.connect(dominio)
+    antes = con.execute("SELECT atualizado_em, sincronizado_em FROM filiado").fetchone()
+    con.close()
+
+    motor_filiados.registrar_habitualidade(EMPRESA_A, a, None, None, erro="HTTP 503")
+
+    con = sqlite3.connect(dominio)
+    depois = con.execute("SELECT atualizado_em, sincronizado_em, participacoes_12m "
+                         "FROM filiado").fetchone()
+    con.close()
+    assert depois[0] == antes[0]          # "lista atualizada em" não é afetada
+    assert depois[1] == antes[1]          # retrato antigo continua datado
+    assert depois[2] == 7                 # e continua com os números
+
+
+# --------------------------------------------------------------------
+# Resumo da tela
+# --------------------------------------------------------------------
+
+def test_resumo_conta_atrasados_erros_e_motivos(dominio):
+    a, b, c, d = _ids(4)
+    agora = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+    con = sqlite3.connect(dominio)
+    # a: em dia (ontem); b: velho (novembro); c: nunca consultado; d: velho e com erro
+    con.execute("UPDATE filiado SET sincronizado_em='2026-12-14T10:00:00Z', participacoes_12m=3 WHERE filiado_id=?", (a,))
+    con.execute("UPDATE filiado SET sincronizado_em='2026-11-27T10:00:00Z', participacoes_12m=3 WHERE filiado_id=?", (b,))
+    con.execute("UPDATE filiado SET sincronizado_em='2026-11-20T10:00:00Z', participacoes_12m=3, "
+                "sincronizacao_erro='HTTP 502' WHERE filiado_id=?", (d,))
+    con.commit(); con.close()
+
+    r = motor_filiados.resumo_do_clube(EMPRESA_A, agora=agora)
+
+    assert r["total"] == 4
+    assert r["atrasados"] == 3                     # b, c (nunca) e d
+    assert r["com_erro"] == 1
+    assert r["motivos_de_erro"] == [{"motivo": "HTTP 502", "quantos": 1}]
+    assert r["mais_recente"] == "2026-12-14T10:00:00Z"
+    assert r["mais_antigo"] == "2026-11-20T10:00:00Z"
+    assert r["lista_atualizada_em"]                # a lista passou por todos
+
+
+def test_inativo_nao_entra_na_contagem_de_atrasados(dominio):
+    (a,) = _ids(1)
+    inativo = dict(_filiado(9), status_filiacao="Inativo")
+    motor_filiados.salvar_filiado(EMPRESA_A, inativo)
+
+    assert motor_filiados.resumo_do_clube(EMPRESA_A)["total"] == 1
+
+
+# --------------------------------------------------------------------
+# Rodada: lista que falha não suspende a habitualidade
+# --------------------------------------------------------------------
+
+def test_lista_que_falha_ainda_consulta_a_habitualidade(dominio, monkeypatch):
+    a, b = _ids(2)
+
+    def lista_fora(somente_ativos=False):
+        raise ShootingHouseIndisponivel("Shooting House respondeu HTTP 502.")
+
+    monkeypatch.setattr(sincronizar_habitualidade, "listar_filiados", lista_fora)
+    monkeypatch.setattr(sincronizar_habitualidade, "sincronizar_modalidades",
+                        lambda empresa_id: {"erro": None})
+    monkeypatch.setattr(sincronizar_habitualidade, "consultar_habitualidade",
+                        lambda cpf: {"habitualidades": {}})
+    monkeypatch.setattr(sincronizar_habitualidade, "PAUSA_SEGUNDOS", 0)
+
+    saida = sincronizar_habitualidade.sincronizar(EMPRESA_A, limite=10)
+
+    assert saida["lista"]["erro"] == "Shooting House respondeu HTTP 502."
+    assert saida["habitualidade"]["consultados"] == 2
+
+
+def test_somente_lista_continua_sem_consultar_habitualidade(dominio, monkeypatch):
+    _ids(1)
+    monkeypatch.setattr(sincronizar_habitualidade, "listar_filiados", lambda somente_ativos=False: [])
+    monkeypatch.setattr(sincronizar_habitualidade, "sincronizar_modalidades",
+                        lambda empresa_id: {"erro": None})
+
+    saida = sincronizar_habitualidade.sincronizar(EMPRESA_A, limite=10, somente_lista=True)
+
+    assert saida["habitualidade"] is None
+
+
+# --------------------------------------------------------------------
+# A thread nunca morre
+# --------------------------------------------------------------------
+
+def test_loop_sobrevive_a_uma_rodada_que_explode(monkeypatch, capsys):
+    from webapp import servir
+
+    chamadas = {"n": 0}
+
+    def rodada():
+        chamadas["n"] += 1
+        if chamadas["n"] == 1:
+            raise RuntimeError("banco ocupado")
+
+    class Parar(Exception):
+        pass
+
+    esperas = []
+
+    def dormir(segundos):
+        esperas.append(segundos)
+        if len(esperas) >= 3:       # atraso inicial + 2 intervalos
+            raise Parar()
+
+    monkeypatch.setattr(servir, "_rodada_habitualidade", rodada)
+    monkeypatch.setattr(servir.time, "sleep", dormir)
+
+    with pytest.raises(Parar):
+        servir._loop_sincronizacao_habitualidade()
+
+    assert chamadas["n"] == 2       # depois do erro, a rodada seguinte aconteceu
+    saida = capsys.readouterr()
+    assert "Rodada falhou inteira" in saida.out
+    assert "banco ocupado" in saida.err
+
+
+def test_rodada_avisa_quando_comeca_e_quando_termina(monkeypatch, capsys):
+    from domain.clube_tiro import sincronizar_habitualidade as sh
+    from integracoes import config
+    from webapp import servir
+
+    monkeypatch.setattr(config, "shooting_house_ativo", lambda: True)
+    monkeypatch.setattr("core.motor_empresas.listar_empresas",
+                        lambda: [{"empresa_id": "EMP-000001"}])
+    monkeypatch.setattr(sh, "sincronizar", lambda empresa_id, limite: {
+        "lista": {"erro": "HTTP 502", "total": 0}, "modalidades": {},
+        "habitualidade": {"consultados": 150, "falhas": 0, "sem_participacao": 0}})
+
+    servir._rodada_habitualidade()
+
+    saida = capsys.readouterr().out
+    assert "Rodada iniciada." in saida
+    assert "Rodada terminada em" in saida
+    assert "a lista de filiados não veio -- HTTP 502" in saida
+    assert "consultada em 150" in saida
+
+
+# --------------------------------------------------------------------
+# Migração (banco de produção já em uso, sem a coluna)
+# --------------------------------------------------------------------
+
+def test_migracao_cria_a_coluna_uma_vez_e_nao_quebra_banco_vazio(dominio):
+    from domain.clube_tiro.db.migrar_tentativa_sincronizacao import migrar
+
+    con = sqlite3.connect(dominio)
+    con.execute("ALTER TABLE filiado DROP COLUMN sincronizacao_tentativa_em")
+    con.commit(); con.close()
+
+    assert migrar() == {"coluna_criada": True}
+    assert migrar() == {"coluna_criada": False}      # idempotente
+
+
+def test_migracao_em_banco_sem_tabela_filiado_pula_sem_derrubar(tmp_path, monkeypatch):
+    from domain.clube_tiro.db.migrar_tentativa_sincronizacao import migrar
+
+    monkeypatch.setattr(motor_filiados, "DOMAIN_DB", str(tmp_path / "vazio.db"))
+
+    assert migrar() == {"coluna_criada": False}

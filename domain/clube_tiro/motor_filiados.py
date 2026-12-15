@@ -196,18 +196,24 @@ def registrar_habitualidade(
     """
     con = conectar()
     try:
+        agora = _agora_iso()
+        # `atualizado_em` NÃO é mexido aqui (2026-12-15): ele passou a
+        # significar só "a lista de filiados passou por esta linha pela
+        # última vez", que é o que a tela mostra como "lista atualizada
+        # em". Misturar as duas coisas fazia uma consulta de habitualidade
+        # parecer atualização da lista.
         if erro:
             con.execute(
-                "UPDATE filiado SET sincronizacao_erro = ?, atualizado_em = ? "
+                "UPDATE filiado SET sincronizacao_erro = ?, "
+                "sincronizacao_tentativa_em = ? "
                 "WHERE filiado_id = ? AND empresa_id = ?",
-                (erro, _agora_iso(), filiado_id, empresa_id),
+                (erro, agora, filiado_id, empresa_id),
             )
         else:
-            agora = _agora_iso()
             con.execute(
                 "UPDATE filiado SET participacoes_12m = ?, ultima_participacao = ?, "
                 "participacoes_datas = ?, sincronizado_em = ?, sincronizacao_erro = NULL, "
-                "atualizado_em = ? WHERE filiado_id = ? AND empresa_id = ?",
+                "sincronizacao_tentativa_em = ? WHERE filiado_id = ? AND empresa_id = ?",
                 (participacoes, ultima_participacao,
                  json.dumps(datas) if datas is not None else None,
                  agora, agora, filiado_id, empresa_id),
@@ -218,15 +224,22 @@ def registrar_habitualidade(
 
 
 def proximos_a_sincronizar(empresa_id: str, limite: int) -> list[dict]:
-    """Quem está há mais tempo sem sincronizar vem primeiro (NULL antes de
+    """Quem foi tentado há mais tempo vem primeiro (nunca tentado antes de
     tudo). É o que faz uma rodada limitada rodar por todo mundo com o
-    tempo, em vez de reprocessar sempre os mesmos."""
+    tempo, em vez de reprocessar sempre os mesmos.
+
+    A ordem é pela última TENTATIVA, não pela última consulta bem
+    sucedida: quem falha vai para o fim da fila e só volta na próxima
+    volta do rodízio. Ordenando por `sincronizado_em`, uma pessoa que
+    sempre falha nunca sai do começo e consome uma vaga de cada rodada
+    (2026-12-15). Linhas anteriores a esta coluna caem em `sincronizado_em`."""
     con = conectar()
     try:
         linhas = con.execute(
             "SELECT filiado_id, cpf, nome FROM filiado "
             "WHERE empresa_id = ? AND status_filiacao = 'Ativo' "
-            "ORDER BY sincronizado_em IS NOT NULL, sincronizado_em ASC LIMIT ?",
+            "ORDER BY COALESCE(sincronizacao_tentativa_em, sincronizado_em) IS NOT NULL, "
+            "COALESCE(sincronizacao_tentativa_em, sincronizado_em) ASC LIMIT ?",
             (empresa_id, limite),
         ).fetchall()
         return [dict(l) for l in linhas]
@@ -596,19 +609,54 @@ def cpfs_de_filiados(empresa_id: str, somente_ativos: bool = False) -> set:
         con.close()
 
 
-def resumo_do_clube(empresa_id: str) -> dict:
-    """Números de cabeçalho da tela. `sincronizado_em` mais antigo entra
-    de propósito: é ele que diz o quanto o panorama pode estar velho."""
+DIAS_RETRATO_ATRASADO = 3
+
+
+def resumo_do_clube(empresa_id: str, agora: Optional[datetime] = None) -> dict:
+    """Números de cabeçalho da tela.
+
+    `mais_antigo` e `mais_recente` dizem o quanto o panorama pode estar
+    velho -- e os dois precisam aparecer: só o mais antigo é puxado para
+    baixo por poucas pessoas que sempre falham, e escondia que o resto do
+    clube estava em dia (ou o contrário). `atrasados` conta quem está sem
+    retrato há mais de DIAS_RETRATO_ATRASADO dias (inclui nunca consultado),
+    `com_erro` quem falhou na última tentativa, `lista_atualizada_em` é a
+    última vez que a lista de filiados chegou (é daí que sai o número de
+    filiados ativos)."""
+    agora = agora or datetime.now(timezone.utc)
+    corte = (agora - timedelta(days=DIAS_RETRATO_ATRASADO)).strftime("%Y-%m-%dT%H:%M:%SZ")
     con = conectar()
     try:
         linha = con.execute(
             "SELECT COUNT(*) AS total, "
             "SUM(CASE WHEN participacoes_12m IS NULL THEN 1 ELSE 0 END) AS sem_dado, "
             "SUM(CASE WHEN participacoes_12m = 0 THEN 1 ELSE 0 END) AS sem_participacao, "
+            "SUM(CASE WHEN sincronizado_em IS NULL OR sincronizado_em < ? THEN 1 ELSE 0 END) "
+            "AS atrasados, "
+            "SUM(CASE WHEN sincronizacao_erro IS NOT NULL THEN 1 ELSE 0 END) AS com_erro, "
             "MIN(sincronizado_em) AS mais_antigo, MAX(sincronizado_em) AS mais_recente "
             "FROM filiado WHERE empresa_id = ? AND status_filiacao = 'Ativo'",
-            (empresa_id,),
+            (corte, empresa_id),
         ).fetchone()
-        return dict(linha)
+        resumo = dict(linha)
+        for chave in ("sem_dado", "sem_participacao", "atrasados", "com_erro"):
+            resumo[chave] = resumo[chave] or 0
+        resumo["lista_atualizada_em"] = con.execute(
+            "SELECT MAX(atualizado_em) FROM filiado WHERE empresa_id = ?",
+            (empresa_id,),
+        ).fetchone()[0]
+        # Os motivos mais comuns, para o painel dizer POR QUE falhou em vez
+        # de só quantos. O texto já sai limpo de CPF e credencial.
+        resumo["motivos_de_erro"] = [
+            {"motivo": m["sincronizacao_erro"], "quantos": m["n"]}
+            for m in con.execute(
+                "SELECT sincronizacao_erro, COUNT(*) AS n FROM filiado "
+                "WHERE empresa_id = ? AND status_filiacao = 'Ativo' "
+                "AND sincronizacao_erro IS NOT NULL "
+                "GROUP BY sincronizacao_erro ORDER BY n DESC LIMIT 3",
+                (empresa_id,),
+            ).fetchall()
+        ]
+        return resumo
     finally:
         con.close()

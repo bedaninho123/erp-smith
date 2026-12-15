@@ -1281,6 +1281,31 @@ atende por rodada os 150 filiados ativos
 despejar tudo na API de uma vez. Falha de um não derruba a rodada nem
 apaga o retrato anterior dele.
 
+### A sincronização do clube não morre em silêncio
+
+(2026-12-15.) O painel ficou semanas com o retrato de habitualidade de
+novembro, sem uma linha de log, enquanto o Portal (consulta ao vivo)
+seguia em dia. A thread de `webapp/servir.py` não tinha proteção
+nenhuma: uma exceção fora do `try` de dentro da rodada a encerrava, e só
+um reinício a religava. Hoje o loop captura tudo, registra e tenta de
+novo na rodada seguinte; a rodada avisa quando **começa** e quando
+**termina** (antes só escrevia no fim, e uma rodada de minutos era
+indistinguível de uma rotina parada).
+
+- Lista de filiados que falha **não** suspende a habitualidade: as duas
+  são chamadas distintas, e a rotação trabalha sobre quem já está no
+  banco. O `/saude` continua acusando (o número de ativos está velho).
+- A fila se ordena por `sincronizacao_tentativa_em` (migração
+  `domain.clube_tiro.db.migrar_tentativa_sincronizacao`, roda sozinha na
+  subida): quem falha vai para o fim em vez de ocupar uma vaga de toda
+  rodada para sempre.
+- `filiado.atualizado_em` passou a significar só "a lista passou por
+  aqui" -- é o "lista atualizada em" da tela. Consulta de habitualidade
+  não mexe nele.
+- A tela de Filiados mostra o retrato mais recente **e** o mais antigo,
+  quantos estão sem retrato há mais de 3 dias, quantos falharam e os
+  motivos. Coberto por `tests/test_sincronizacao_resiliente.py`.
+
 ### Integrações externas simuladas até haver credencial
 
 `integracoes/shooting_house.py` (CR e habitualidade do atirador) devolve dado simulado determinístico por CPF enquanto `SHOOTING_HOUSE_USER`/`PASSWORD` não estão configurados em `.env` — isso permite testar o pipeline inteiro sem depender do suporte do fornecedor liberar acesso. Mesmo padrão vale para qualquer integração externa nova: sempre ter um modo simulado que não bloqueia o desenvolvimento.
