@@ -268,6 +268,10 @@ def _rodada_habitualidade() -> None:
                  f"{hab.get('falhas', 0)} falha(s).")
         if hab.get("falhas") and not hab.get("consultados"):
             tudo_certo = False
+        if hab.get("interrompida_por_limite"):
+            tudo_certo = False
+            _log(f"{empresa_id}: rodada interrompida -- o Shooting House pediu para "
+                 f"esperar (limite de chamadas). Quem faltou continua na frente da fila.")
         modalidades = saida.get("modalidades") or {}
         if modalidades.get("erro"):
             _log(f"{empresa_id}: catálogo de modalidades não veio -- {modalidades['erro']}")

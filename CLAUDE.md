@@ -1306,6 +1306,17 @@ indistinguível de uma rotina parada).
   quantos estão sem retrato há mais de 3 dias, quantos falharam e os
   motivos. Coberto por `tests/test_sincronizacao_resiliente.py`.
 
+**A causa real foi HTTP 429** (visto no log de produção em 2026-12-15): o
+Shooting House respondeu "limite de chamadas" no meio da lista de
+filiados, e a lista é tudo-ou-nada -- uma página recusada descartava a
+rodada inteira. `ShootingHouseLimiteExcedido` (subclasse de
+`ShootingHouseIndisponivel`) leva o `Retry-After`; a **sincronização**
+espera e tenta de novo (`_chamar_api_com_espera`, até 4 vezes, teto de 90s,
+0,5s entre páginas), a consulta por CPF espera e repete uma vez, e a
+segunda recusa **interrompe a rodada sem marcar ninguém como falha** (a
+falha seria a nossa pressa). `_chamar_api` em si nunca dorme: também
+atende o Portal, com cliente esperando.
+
 ### Integrações externas simuladas até haver credencial
 
 `integracoes/shooting_house.py` (CR e habitualidade do atirador) devolve dado simulado determinístico por CPF enquanto `SHOOTING_HOUSE_USER`/`PASSWORD` não estão configurados em `.env` — isso permite testar o pipeline inteiro sem depender do suporte do fornecedor liberar acesso. Mesmo padrão vale para qualquer integração externa nova: sempre ter um modo simulado que não bloqueia o desenvolvimento.

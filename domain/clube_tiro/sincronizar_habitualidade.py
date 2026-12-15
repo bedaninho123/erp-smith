@@ -37,8 +37,10 @@ from domain.clube_tiro.sincronizar_modalidades import (
 )
 from integracoes.shooting_house import (
     ShootingHouseIndisponivel,
+    ShootingHouseLimiteExcedido,
     consultar_habitualidade,
     listar_filiados,
+    segundos_de_espera_429,
 )
 
 # Respiro entre consultas. Não é otimização, é educação com um serviço de
@@ -61,18 +63,37 @@ def sincronizar_lista(empresa_id: str) -> dict:
     return {"erro": None, "total": len(filiados)}
 
 
+def _consultar_com_espera(cpf: str) -> dict:
+    """Uma consulta; no limite de chamadas (429) espera e tenta UMA vez de
+    novo. Segundo 429 seguido sobe: a API está pedindo para parar, e
+    continuar martelando só gastaria a rodada em falhas."""
+    try:
+        return consultar_habitualidade(cpf)
+    except ShootingHouseLimiteExcedido as e:
+        time.sleep(segundos_de_espera_429(e, 0))
+        return consultar_habitualidade(cpf)
+
+
 def sincronizar_habitualidades(empresa_id: str, limite: int) -> dict:
     alvos = motor_filiados.proximos_a_sincronizar(empresa_id, limite)
-    resultado = {"consultados": 0, "falhas": 0, "sem_participacao": 0}
+    resultado = {"consultados": 0, "falhas": 0, "sem_participacao": 0,
+                 "interrompida_por_limite": False}
 
     for indice, filiado in enumerate(alvos):
         if indice:
             time.sleep(PAUSA_SEGUNDOS)
         try:
-            habitualidade = consultar_habitualidade(filiado["cpf"])
+            habitualidade = _consultar_com_espera(filiado["cpf"])
+        except ShootingHouseLimiteExcedido:
+            # Limite de chamadas, duas vezes seguidas: a rodada PARA, e a
+            # pessoa NÃO é marcada como falha (a falha dela seria a nossa
+            # pressa, não um problema dela). Quem ainda não foi consultado
+            # continua na frente da fila na próxima rodada.
+            resultado["interrompida_por_limite"] = True
+            break
         except ShootingHouseIndisponivel as e:
             # Falha de um não derruba a rodada: fica registrada na linha
-            # dele e a pessoa volta pro topo da fila na próxima vez.
+            # dele e a pessoa vai para o fim da fila.
             motor_filiados.registrar_habitualidade(
                 empresa_id, filiado["filiado_id"], None, None, erro=str(e)
             )
