@@ -1317,6 +1317,23 @@ segunda recusa **interrompe a rodada sem marcar ninguém como falha** (a
 falha seria a nossa pressa). `_chamar_api` em si nunca dorme: também
 atende o Portal, com cliente esperando.
 
+**Rodada sem a lista, e 429 que espera e continua** (2026-12-15, depois da
+rodada das 18:54 em produção: lista de 1574 filiados veio, e o 429 parou a
+habitualidade após 6 consultas). Hipótese não confirmada: a lista (dezenas
+de páginas seguidas) gasta o limite que as consultas por CPF precisam.
+- A lista de filiados (e o catálogo de modalidades) roda **uma vez por dia**
+  (`servir._lista_vencida`, 23h, estado em memória: o primeiro ciclo depois
+  de um reinício traz a lista). As outras rodadas só consultam habitualidade
+  (`sincronizar(..., com_lista=False)`, `lista["pulada"]`). Lista que falha
+  não conta como feita: a rodada seguinte tenta de novo.
+- Dentro de uma rodada, a **habitualidade vem antes da lista**.
+- 429 numa consulta por CPF: espera o `Retry-After` (ou 20/40/60s sem ele) e
+  repete, até 4 vezes por consulta e 15 min de espera por rodada; passou
+  disso a rodada para, sem marcar ninguém como falha. Cada espera vai para
+  o log só com números (Retry-After, segundos), nunca CPF nem o texto da API.
+- A fila já põe quem **nunca foi consultado** na frente
+  (`proximos_a_sincronizar`), então filiado novo é o primeiro a ganhar retrato.
+
 ### Integrações externas simuladas até haver credencial
 
 `integracoes/shooting_house.py` (CR e habitualidade do atirador) devolve dado simulado determinístico por CPF enquanto `SHOOTING_HOUSE_USER`/`PASSWORD` não estão configurados em `.env` — isso permite testar o pipeline inteiro sem depender do suporte do fornecedor liberar acesso. Mesmo padrão vale para qualquer integração externa nova: sempre ter um modo simulado que não bloqueia o desenvolvimento.

@@ -181,7 +181,7 @@ def test_rodada_avisa_quando_comeca_e_quando_termina(monkeypatch, capsys):
     monkeypatch.setattr(config, "shooting_house_ativo", lambda: True)
     monkeypatch.setattr("core.motor_empresas.listar_empresas",
                         lambda: [{"empresa_id": "EMP-000001"}])
-    monkeypatch.setattr(sh, "sincronizar", lambda empresa_id, limite: {
+    monkeypatch.setattr(sh, "sincronizar", lambda empresa_id, limite, **kw: {
         "lista": {"erro": "HTTP 502", "total": 0}, "modalidades": {},
         "habitualidade": {"consultados": 150, "falhas": 0, "sem_participacao": 0}})
 
@@ -302,3 +302,186 @@ def test_rodada_para_no_limite_sem_marcar_ninguem_como_falha(dominio, monkeypatc
     assert saida["consultados"] == 1               # só o primeiro
     assert saida["falhas"] == 0                    # e ninguém virou "falha"
     assert motor_filiados.resumo_do_clube(EMPRESA_A)["com_erro"] == 0
+
+
+# --------------------------------------------------------------------
+# 429 na habitualidade: espera o que o servidor pediu e CONTINUA
+# --------------------------------------------------------------------
+
+def test_429_na_habitualidade_espera_e_a_rodada_continua(dominio, monkeypatch):
+    from integracoes import shooting_house as sh
+
+    a, b, c = _ids(3)
+    esperas, avisos = [], []
+    monkeypatch.setattr(sincronizar_habitualidade, "PAUSA_SEGUNDOS", 0)
+    monkeypatch.setattr(sincronizar_habitualidade.time, "sleep", esperas.append)
+    levou = {"n": 0}
+
+    def consulta(cpf):
+        if cpf.endswith("2") and levou["n"] < 2:     # a segunda pessoa leva 429 duas vezes
+            levou["n"] += 1
+            raise sh.ShootingHouseLimiteExcedido("429", espera=7)
+        return {"habitualidades": {}}
+
+    monkeypatch.setattr(sincronizar_habitualidade, "consultar_habitualidade", consulta)
+
+    saida = sincronizar_habitualidade.sincronizar_habitualidades(EMPRESA_A, 10, avisos.append)
+
+    assert saida["interrompida_por_limite"] is False
+    assert saida["consultados"] == 3                  # ninguém ficou para trás
+    assert saida["esperou_segundos"] == 14
+    assert [e for e in esperas if e] == [7, 7]
+    assert len(avisos) == 2 and "Retry-After 7" in avisos[0]
+
+
+def test_aviso_do_429_nao_leva_cpf_nem_texto_da_api(dominio, monkeypatch):
+    from integracoes import shooting_house as sh
+
+    _ids(1)
+    avisos = []
+    monkeypatch.setattr(sincronizar_habitualidade, "PAUSA_SEGUNDOS", 0)
+    monkeypatch.setattr(sincronizar_habitualidade.time, "sleep", lambda s: None)
+    levou = {"n": 0}
+
+    def consulta(cpf):
+        if not levou["n"]:
+            levou["n"] += 1
+            raise sh.ShootingHouseLimiteExcedido(f"429 em /habitualities/{cpf}")
+        return {"habitualidades": {}}
+
+    monkeypatch.setattr(sincronizar_habitualidade, "consultar_habitualidade", consulta)
+    sincronizar_habitualidade.sincronizar_habitualidades(EMPRESA_A, 10, avisos.append)
+
+    assert avisos and "Retry-After não informado" in avisos[0]
+    assert "habitualities" not in avisos[0]
+
+
+def test_429_sem_fim_na_habitualidade_para_depois_das_tentativas(dominio, monkeypatch):
+    from integracoes import shooting_house as sh
+
+    _ids(2)
+    chamadas = []
+    monkeypatch.setattr(sincronizar_habitualidade, "PAUSA_SEGUNDOS", 0)
+    monkeypatch.setattr(sincronizar_habitualidade.time, "sleep", lambda s: None)
+
+    def consulta(cpf):
+        chamadas.append(cpf)
+        raise sh.ShootingHouseLimiteExcedido("429", espera=1)
+
+    monkeypatch.setattr(sincronizar_habitualidade, "consultar_habitualidade", consulta)
+    saida = sincronizar_habitualidade.sincronizar_habitualidades(EMPRESA_A, 10)
+
+    assert saida["interrompida_por_limite"] is True
+    assert len(chamadas) == sincronizar_habitualidade.TENTATIVAS_429_POR_CONSULTA
+    assert saida["falhas"] == 0
+
+
+def test_orcamento_de_espera_da_rodada_para_a_rodada(dominio, monkeypatch):
+    from integracoes import shooting_house as sh
+
+    _ids(3)
+    monkeypatch.setattr(sincronizar_habitualidade, "PAUSA_SEGUNDOS", 0)
+    monkeypatch.setattr(sincronizar_habitualidade.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sincronizar_habitualidade, "ORCAMENTO_ESPERA_RODADA_SEGUNDOS", 50)
+    chamadas = []
+
+    def consulta(cpf):
+        chamadas.append(cpf)
+        raise sh.ShootingHouseLimiteExcedido("429", espera=40)   # 2a espera estoura os 50s
+
+    monkeypatch.setattr(sincronizar_habitualidade, "consultar_habitualidade", consulta)
+    saida = sincronizar_habitualidade.sincronizar_habitualidades(EMPRESA_A, 10)
+
+    assert saida["interrompida_por_limite"] is True
+    assert len(chamadas) == 2
+
+
+# --------------------------------------------------------------------
+# Lista de filiados: uma vez por dia, e depois da habitualidade
+# --------------------------------------------------------------------
+
+def test_sem_lista_a_rodada_nao_chama_a_api_da_lista(dominio, monkeypatch):
+    _ids(2)
+
+    def lista_nao_deveria_ser_chamada(somente_ativos=False):
+        raise AssertionError("a lista não devia ser consultada")
+
+    monkeypatch.setattr(sincronizar_habitualidade, "listar_filiados", lista_nao_deveria_ser_chamada)
+    monkeypatch.setattr(sincronizar_habitualidade, "sincronizar_modalidades",
+                        lambda empresa_id: lista_nao_deveria_ser_chamada())
+    monkeypatch.setattr(sincronizar_habitualidade, "consultar_habitualidade",
+                        lambda cpf: {"habitualidades": {}})
+    monkeypatch.setattr(sincronizar_habitualidade, "PAUSA_SEGUNDOS", 0)
+
+    saida = sincronizar_habitualidade.sincronizar(EMPRESA_A, limite=10, com_lista=False)
+
+    assert saida["lista"]["pulada"] is True and saida["lista"]["erro"] is None
+    assert saida["habitualidade"]["consultados"] == 2
+
+
+def test_habitualidade_vem_antes_da_lista(dominio, monkeypatch):
+    _ids(1)
+    ordem = []
+    monkeypatch.setattr(sincronizar_habitualidade, "consultar_habitualidade",
+                        lambda cpf: ordem.append("habitualidade") or {"habitualidades": {}})
+    monkeypatch.setattr(sincronizar_habitualidade, "listar_filiados",
+                        lambda somente_ativos=False: ordem.append("lista") or [])
+    monkeypatch.setattr(sincronizar_habitualidade, "sincronizar_modalidades",
+                        lambda empresa_id: {"erro": None})
+    monkeypatch.setattr(sincronizar_habitualidade, "PAUSA_SEGUNDOS", 0)
+
+    sincronizar_habitualidade.sincronizar(EMPRESA_A, limite=10)
+
+    assert ordem == ["habitualidade", "lista"]
+
+
+def test_servidor_so_pede_a_lista_uma_vez_por_dia(monkeypatch, capsys):
+    from domain.clube_tiro import sincronizar_habitualidade as sh
+    from integracoes import config
+    from webapp import servir
+
+    monkeypatch.setattr(config, "shooting_house_ativo", lambda: True)
+    monkeypatch.setattr("core.motor_empresas.listar_empresas",
+                        lambda: [{"empresa_id": "EMP-000001"}])
+    monkeypatch.setattr(servir, "_ULTIMA_LISTA_OK", {})
+    pedidos = []
+
+    def falso(empresa_id, limite, com_lista, registrar):
+        pedidos.append(com_lista)
+        lista = ({"erro": None, "total": 5} if com_lista
+                 else {"erro": None, "total": None, "pulada": True})
+        return {"lista": lista, "modalidades": {},
+                "habitualidade": {"consultados": 3, "falhas": 0, "esperou_segundos": 0}}
+
+    monkeypatch.setattr(sh, "sincronizar", falso)
+
+    servir._rodada_habitualidade()      # primeira do processo: traz a lista
+    servir._rodada_habitualidade()      # 3h depois: só habitualidade
+    servir._ULTIMA_LISTA_OK["EMP-000001"] -= 24 * 3600
+    servir._rodada_habitualidade()      # passou um dia: lista de novo
+
+    assert pedidos == [True, False, True]
+    assert "não consultada nesta rodada" in capsys.readouterr().out
+
+
+def test_lista_que_falhou_e_tentada_de_novo_na_rodada_seguinte(monkeypatch):
+    from domain.clube_tiro import sincronizar_habitualidade as sh
+    from integracoes import config
+    from webapp import servir
+
+    monkeypatch.setattr(config, "shooting_house_ativo", lambda: True)
+    monkeypatch.setattr("core.motor_empresas.listar_empresas",
+                        lambda: [{"empresa_id": "EMP-000001"}])
+    monkeypatch.setattr(servir, "_ULTIMA_LISTA_OK", {})
+    pedidos = []
+
+    def falso(empresa_id, limite, com_lista, registrar):
+        pedidos.append(com_lista)
+        return {"lista": {"erro": "HTTP 429", "total": 0}, "modalidades": {},
+                "habitualidade": {"consultados": 3, "falhas": 0}}
+
+    monkeypatch.setattr(sh, "sincronizar", falso)
+    servir._rodada_habitualidade()
+    servir._rodada_habitualidade()
+
+    assert pedidos == [True, True]       # falhou, então não conta como "feita hoje"

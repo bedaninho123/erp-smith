@@ -147,7 +147,7 @@ def rodada(monkeypatch):
 
     def com_resposta(saida):
         monkeypatch.setattr(sincronizar_habitualidade, "sincronizar",
-                            lambda empresa_id, limite: saida)
+                            lambda empresa_id, limite, **kw: saida)
         servir._rodada_habitualidade()
 
     return com_resposta

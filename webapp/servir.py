@@ -214,6 +214,20 @@ def _log(mensagem: str, origem: str = "sincronizador-habitualidade") -> None:
     print(f"[{origem} {agora}] {mensagem}", flush=True)
 
 
+# A lista de filiados (dezenas de páginas seguidas) roda uma vez por dia, no
+# começo de uma rodada; as outras só consultam habitualidade (2026-12-15).
+# Menos de 24h de propósito: com rodadas de 3h, 23h faz a lista cair sempre na
+# mesma rodada do dia, sem escorregar. Estado em memória: depois de um
+# reinício do serviço a primeira rodada traz a lista, que é o que se quer.
+_LISTA_A_CADA_SEGUNDOS = 23 * 60 * 60
+_ULTIMA_LISTA_OK: dict = {}
+
+
+def _lista_vencida(empresa_id: str) -> bool:
+    ultima = _ULTIMA_LISTA_OK.get(empresa_id)
+    return ultima is None or time.time() - ultima >= _LISTA_A_CADA_SEGUNDOS
+
+
 def _rodada_habitualidade() -> None:
     """Uma rodada de sincronização do clube.
 
@@ -247,8 +261,10 @@ def _rodada_habitualidade() -> None:
     tudo_certo = True
     for empresa in listar_empresas():
         empresa_id = empresa["empresa_id"]
+        com_lista = _lista_vencida(empresa_id)
         try:
-            saida = sincronizar(empresa_id, limite=_LIMITE_POR_RODADA)
+            saida = sincronizar(empresa_id, limite=_LIMITE_POR_RODADA,
+                                com_lista=com_lista, registrar=_log)
         except Exception:
             tudo_certo = False
             _log(f"Falhou para {empresa_id}:")
@@ -256,7 +272,14 @@ def _rodada_habitualidade() -> None:
             continue
         lista = saida["lista"]
         hab = saida["habitualidade"] or {}
-        if lista["erro"]:
+        if com_lista and not lista["erro"]:
+            _ULTIMA_LISTA_OK[empresa_id] = time.time()
+        if lista.get("pulada"):
+            _log(f"{empresa_id}: lista de filiados não consultada nesta rodada "
+                 f"(só uma vez por dia), habitualidade consultada em "
+                 f"{hab.get('consultados', 0)}, {hab.get('falhas', 0)} falha(s), "
+                 f"esperou {hab.get('esperou_segundos', 0)}s pelo limite de chamadas.")
+        elif lista["erro"]:
             tudo_certo = False
             _log(f"{empresa_id}: a lista de filiados não veio -- {lista['erro']} "
                  f"A habitualidade seguiu com a lista que já estava salva: "
