@@ -122,6 +122,7 @@
       <p class="destaque-mini-eyebrow">Número do CR</p>
       {% if cr_resumo and cr_resumo.numero %}
       <h3 class="destaque-mini-titulo" style="font-family:'IBM Plex Mono',monospace">{{ cr_resumo.numero }}</h3>
+      <p class="destaque-mini-meta">{% if cr_resumo.vencimento %}Vencimento: {{ cr_resumo.vencimento }}{% else %}Vencimento não informado{% endif %}</p>
       {% else %}
       <h3 class="destaque-mini-titulo">Não informado</h3>
       <p class="destaque-mini-meta">O clube ainda não tem o número do seu CR. Fale com a secretaria</p>

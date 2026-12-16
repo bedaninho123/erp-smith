@@ -48,3 +48,15 @@ def test_ficha_do_cliente_no_painel_traz_o_cr_do_retrato(painel):
     _com_cr("11111111111", "CR-ANA-123456")
     dados = painel.get("/api/clientes/CLI-000001").get_json()
     assert dados["filiado"]["cr_numero"] == "CR-ANA-123456"
+
+
+def test_vencimento_do_cr_aparece_e_sem_data_diz_nao_informado(portal):
+    from motor_ia.conexao import DOMAIN_DB
+    semear_filiado(EMPRESA_A, "11111111111", "Ana Teste")
+    _com_cr("11111111111", "CR-ANA-123456")
+    assert "Vencimento não informado" in _cartao(portal.get("/portal").get_data(as_text=True))
+    con = sqlite3.connect(DOMAIN_DB)
+    con.execute("UPDATE filiado SET cr_validade = '2027-03-09' WHERE cpf = '11111111111'")
+    con.commit()
+    con.close()
+    assert "Vencimento: 09/03/2027" in _cartao(portal.get("/portal").get_data(as_text=True))

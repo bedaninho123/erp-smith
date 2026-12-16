@@ -13,7 +13,8 @@ se filtram sozinhas: **todo WHERE aqui leva empresa_id escrito à mão.**
 import json
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Optional
 
 from motor_ia.conexao import DOMAIN_DB
@@ -77,8 +78,29 @@ ORDENACOES = {
     # Retrato mais velho primeiro -- útil pra saber se a sincronização
     # está dando conta do rodízio.
     "retrato_antigo": "sincronizado_em IS NULL DESC, sincronizado_em ASC",
+    # Cobrança: a anuidade que vence primeiro (ou venceu há mais tempo) no
+    # topo. Quem não tem data vai para o fim.
+    "vencimento": "anuidade_validade IS NULL, anuidade_validade ASC",
 }
 ORDENACAO_PADRAO = "recentes"
+
+# Filtro de anuidade para cobrança. Lista controlada, como as faixas: o valor
+# vem do navegador. "vencida" = a DATA de validade já passou; "vence_N" =
+# vence de hoje até daqui a N dias. Quem não tem data cadastrada não entra em
+# nenhum dos dois: "não sei" não é "venceu" (e cobrar quem pode estar em dia
+# seria o pior erro desta tela).
+ANUIDADE_FILTROS = {"vencida": None, "vence_7": 7, "vence_15": 15, "vence_30": 30, "vence_60": 60}
+
+try:
+    _FUSO_BRASILIA = ZoneInfo("America/Sao_Paulo")
+except ZoneInfoNotFoundError:
+    _FUSO_BRASILIA = timezone(timedelta(hours=-3))
+
+
+def _hoje_brasilia() -> date:
+    """Hoje em Brasília: o servidor roda em UTC e às 21h o UTC já virou o dia."""
+    return datetime.now(_FUSO_BRASILIA).date()
+
 
 # Faixas de participação oferecidas como filtro. Também lista controlada:
 # vira um trecho de SQL, então não pode vir do navegador.
@@ -417,8 +439,13 @@ def listar_panorama(
     participou_de: Optional[str] = None,
     participou_ate: Optional[str] = None,
     ordenar_por: Optional[str] = None,
+    anuidade: Optional[str] = None,
+    hoje: Optional[date] = None,
 ) -> list[dict]:
     """O panorama do clube, com os filtros da tela.
+
+    `anuidade` ('vencida', 'vence_7/15/30/60') filtra pela DATA de validade
+    da anuidade, para a cobrança. Valor desconhecido é ignorado.
 
     `busca` casa com nome, CPF ou matrícula ao mesmo tempo -- mesmo padrão
     da tela de Clientes, uma caixa só em vez de um campo por coluna.
@@ -449,6 +476,19 @@ def listar_panorama(
 
         if faixa in FAIXAS_PARTICIPACAO:
             sql += f" AND {FAIXAS_PARTICIPACAO[faixa]}"
+
+        if anuidade in ANUIDADE_FILTROS:
+            dia = hoje or _hoje_brasilia()
+            # SUBSTR: há datas guardadas com hora; só o dia vale.
+            if anuidade == "vencida":
+                sql += (" AND anuidade_validade IS NOT NULL"
+                        " AND SUBSTR(anuidade_validade, 1, 10) < ?")
+                parametros.append(dia.isoformat())
+            else:
+                limite = dia + timedelta(days=ANUIDADE_FILTROS[anuidade])
+                sql += (" AND anuidade_validade IS NOT NULL"
+                        " AND SUBSTR(anuidade_validade, 1, 10) BETWEEN ? AND ?")
+                parametros += [dia.isoformat(), limite.isoformat()]
 
         # Quem nunca participou tem ultima_participacao NULL e some de
         # qualquer filtro por período -- o que é o certo: ele não

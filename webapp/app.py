@@ -2265,6 +2265,7 @@ def filiados_panorama():
         participou_de=request.args.get("participou_de"),
         participou_ate=request.args.get("participou_ate"),
         ordenar_por=request.args.get("ordenar_por"),
+        anuidade=request.args.get("anuidade"),
     )
     # Quem também é cliente do despachante ganha o cliente_id, e a tela
     # vira link pra ficha. As duas populações são separadas de propósito,

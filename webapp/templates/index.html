@@ -1599,6 +1599,17 @@
                     <option value="nao_consultado">Ainda não consultados</option>
                   </select>
                 </div>
+                <div class="col-md-4">
+                  <label for="habitualidade-anuidade">Anuidade (para cobrança)</label>
+                  <select id="habitualidade-anuidade" class="form-control">
+                    <option value="">Qualquer situação</option>
+                    <option value="vencida">Vencida</option>
+                    <option value="vence_7">Vence em até 7 dias</option>
+                    <option value="vence_15">Vence em até 15 dias</option>
+                    <option value="vence_30">Vence em até 30 dias</option>
+                    <option value="vence_60">Vence em até 60 dias</option>
+                  </select>
+                </div>
               </div>
               <!-- Período e ordenação atrás de "Mais filtros" (2026-09-24):
                    são os filtros de quem está fazendo um levantamento, não
@@ -1624,6 +1635,7 @@
                     <option value="mais_participacoes">Mais participações</option>
                     <option value="nome">Nome</option>
                     <option value="retrato_antigo">Retrato mais antigo</option>
+                    <option value="vencimento">Vencimento da anuidade</option>
                   </select>
                 </div>
                 <div class="col-md-2 d-flex align-items-end">
@@ -4664,6 +4676,7 @@ const FILTROS_HABITUALIDADE = {
   busca: "#busca-habitualidade",
   situacao: "#habitualidade-situacao",
   faixa: "#habitualidade-faixa",
+  anuidade: "#habitualidade-anuidade",
   participou_de: "#habitualidade-de",
   participou_ate: "#habitualidade-ate",
   ordenar_por: "#habitualidade-ordem",
@@ -4680,11 +4693,19 @@ $("#busca-habitualidade").addEventListener("input", () => {
 ["situacao", "faixa", "participou_de", "participou_ate", "ordenar_por"].forEach(
   (campo) => $(FILTROS_HABITUALIDADE[campo]).addEventListener("change", carregarHabitualidade)
 );
+// Filtro de cobrança: já põe quem vence primeiro no topo.
+$("#habitualidade-anuidade").addEventListener("change", () => {
+  const ordem = $("#habitualidade-ordem");
+  if ($("#habitualidade-anuidade").value) ordem.value = "vencimento";
+  else if (ordem.value === "vencimento") ordem.value = "recentes";
+  carregarHabitualidade();
+});
 
 $("#habitualidade-limpar").addEventListener("click", () => {
   $("#busca-habitualidade").value = "";
   $("#habitualidade-situacao").value = "Ativo";
   $("#habitualidade-faixa").value = "";
+  $("#habitualidade-anuidade").value = "";
   $("#habitualidade-de").value = "";
   $("#habitualidade-ate").value = "";
   $("#habitualidade-ordem").value = "recentes";
@@ -4773,6 +4794,7 @@ async function carregarHabitualidade() {
     busca ||
     $("#habitualidade-situacao").value !== "Ativo" ||
     $("#habitualidade-faixa").value ||
+    $("#habitualidade-anuidade").value ||
     $("#habitualidade-de").value ||
     $("#habitualidade-ate").value
   );

@@ -79,6 +79,7 @@ from integracoes.email_acesso import (
     remetente_acesso,
 )
 from domain.clube_tiro.motor_campeonatos import listar_campeonatos, obter_campeonato
+from domain.clube_tiro import motor_anotacoes_filiado
 from domain.clube_tiro.motor_filiados import (
     PERIODOS_MESES,
     contar_participacoes,
@@ -946,7 +947,16 @@ def _resumo_cr(empresa_id: str, cpf: Optional[str]) -> dict:
     informado", nunca vazio nem zero -- é "não sei", não "não tem"."""
     retrato = obter_filiado_por_cpf(empresa_id, cpf) if cpf else None
     numero = ((retrato or {}).get("cr_numero") or "").strip()
-    return {"numero": numero or None}
+    # Vencimento: o que o despachante cadastrou vale; sem isso, a data do
+    # Shooting House (mesma regra da lista de Filiados do painel).
+    manual = None
+    if cpf:
+        manual = motor_anotacoes_filiado.obter_cr(empresa_id, cpf).get("data_vencimento")
+    validade = manual or (retrato or {}).get("cr_validade")
+    return {
+        "numero": numero or None,
+        "vencimento": _data_br(str(validade)[:10]) if validade else None,
+    }
 
 
 @app.route("/portal")
