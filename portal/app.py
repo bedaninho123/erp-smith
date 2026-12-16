@@ -939,6 +939,16 @@ def _resumo_filiacao(situacao: dict) -> dict:
     }
 
 
+def _resumo_cr(empresa_id: str, cpf: Optional[str]) -> dict:
+    """Número do CR para o cartão do Início. Vem do retrato `dominio.filiado`
+    (já sincronizado do Shooting House), SEM chamada nova à API: o Início abre
+    toda hora e a API tem limite de chamadas. Dado sem número é "não
+    informado", nunca vazio nem zero -- é "não sei", não "não tem"."""
+    retrato = obter_filiado_por_cpf(empresa_id, cpf) if cpf else None
+    numero = ((retrato or {}).get("cr_numero") or "").strip()
+    return {"numero": numero or None}
+
+
 @app.route("/portal")
 @cliente_login_required
 def dashboard():
@@ -989,6 +999,7 @@ def dashboard():
 
     habitualidade_resumo = None
     filiacao_resumo = None
+    cr_resumo = _resumo_cr(empresa_id, cliente["cpf"] if cliente else None)
     if cliente and cliente["cpf"]:
         # Só filiado ativo: é a mesma regra do menu e da rota, e o cartão do
         # Início levava quem não é filiado a uma resposta 403 crua.
@@ -1008,6 +1019,7 @@ def dashboard():
         proximo_campeonato=proximos_campeonatos[0] if proximos_campeonatos else None,
         habitualidade_resumo=habitualidade_resumo,
         filiacao_resumo=filiacao_resumo,
+        cr_resumo=cr_resumo,
     )
 
 

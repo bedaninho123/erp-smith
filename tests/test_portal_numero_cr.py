@@ -1,0 +1,43 @@
+"""Número do CR no Início do Portal (2026-12-15).
+
+Vem do retrato `dominio.filiado` (sem chamada nova ao Shooting House). O que
+não pode falhar: cada um vê só o próprio número, e sem dado o cartão diz
+"Não informado" em vez de ficar vazio ou mostrar zero."""
+import sqlite3
+
+from tests.conftest import EMPRESA_A, semear_filiado
+
+
+def _com_cr(cpf, numero):
+    from motor_ia.conexao import DOMAIN_DB
+    con = sqlite3.connect(DOMAIN_DB)
+    con.execute("UPDATE filiado SET cr_numero = ? WHERE empresa_id = ? AND cpf = ?",
+                (numero, EMPRESA_A, cpf))
+    con.commit()
+    con.close()
+
+
+def _cartao(html):
+    inicio = html.index('id="cartao-cr"')
+    return html[inicio:inicio + 900]
+
+
+def test_cliente_ve_o_proprio_numero_e_nao_o_do_outro(portal):
+    semear_filiado(EMPRESA_A, "11111111111", "Ana Teste")
+    semear_filiado(EMPRESA_A, "22222222222", "Bruno Teste")
+    _com_cr("11111111111", "CR-ANA-123456")
+    _com_cr("22222222222", "CR-BRUNO-654321")
+    html = portal.get("/portal").get_data(as_text=True)
+    assert "CR-ANA-123456" in _cartao(html)
+    assert "CR-BRUNO-654321" not in html
+
+
+def test_sem_numero_diz_nao_informado(portal):
+    semear_filiado(EMPRESA_A, "11111111111", "Ana Teste")
+    html = portal.get("/portal").get_data(as_text=True)
+    assert "Não informado" in _cartao(html)
+
+
+def test_quem_nao_e_filiado_tambem_ve_nao_informado(portal):
+    html = portal.get("/portal").get_data(as_text=True)
+    assert "Não informado" in _cartao(html)

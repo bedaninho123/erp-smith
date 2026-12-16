@@ -88,9 +88,10 @@ def _anuidades_de_exemplo() -> list[tuple[str, str]]:
     con = sqlite3.connect(os.environ["ERP_DOMAIN_DB"])
     for cpf, _nome, em_dia, validade, *_ in pessoas:
         con.execute(
-            "UPDATE filiado SET anuidade_em_dia = ?, anuidade_validade = ? "
-            "WHERE empresa_id = ? AND cpf = ?",
-            (em_dia, validade, base.EMPRESA, cpf),
+            "UPDATE filiado SET anuidade_em_dia = ?, anuidade_validade = ?, "
+            "cr_numero = ? WHERE empresa_id = ? AND cpf = ?",
+            (em_dia, validade, f"DEMO-{cpf[-6:]}" if cpf != "10000000014" else None,
+             base.EMPRESA, cpf),
         )
     con.commit()
     con.close()

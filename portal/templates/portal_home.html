@@ -111,6 +111,23 @@
     </div>
   </div>
   {% endif %}
+
+  {# Número do CR: vem do retrato do clube (sem consulta nova à API). Sem
+     número, diz "não informado" -- nunca vazio nem zero. #}
+  <div class="ficha destaque-mini" id="cartao-cr">
+    <div class="destaque-mini-icone">
+      <svg aria-hidden="true" width="22" height="22" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="14" height="10" rx="2"/><path d="M6.5 9h4M6.5 12h7"/></svg>
+    </div>
+    <div>
+      <p class="destaque-mini-eyebrow">Número do CR</p>
+      {% if cr_resumo and cr_resumo.numero %}
+      <h3 class="destaque-mini-titulo" style="font-family:'IBM Plex Mono',monospace">{{ cr_resumo.numero }}</h3>
+      {% else %}
+      <h3 class="destaque-mini-titulo">Não informado</h3>
+      <p class="destaque-mini-meta">O clube ainda não tem o número do seu CR. Fale com a secretaria</p>
+      {% endif %}
+    </div>
+  </div>
 </div>
 
 <div class="stats-grid">
