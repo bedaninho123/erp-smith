@@ -41,3 +41,10 @@ def test_sem_numero_diz_nao_informado(portal):
 def test_quem_nao_e_filiado_tambem_ve_nao_informado(portal):
     html = portal.get("/portal").get_data(as_text=True)
     assert "Não informado" in _cartao(html)
+
+
+def test_ficha_do_cliente_no_painel_traz_o_cr_do_retrato(painel):
+    semear_filiado(EMPRESA_A, "11111111111", "Ana Teste")
+    _com_cr("11111111111", "CR-ANA-123456")
+    dados = painel.get("/api/clientes/CLI-000001").get_json()
+    assert dados["filiado"]["cr_numero"] == "CR-ANA-123456"

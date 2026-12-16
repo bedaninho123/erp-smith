@@ -4928,7 +4928,7 @@ async function abrirFiliado(cpf) {
             ${f.endereco ? `<dt>Endereço</dt><dd>${escapeHtml(
                 [f.endereco.logradouro, f.endereco.numero, f.endereco.bairro, f.endereco.cep]
                   .filter(Boolean).join(", ") || "—")}</dd>` : ""}
-            ${f.cr ? `<dt>CR</dt><dd class="mono">${escapeHtml(f.cr.numero || "—")}</dd>` : ""}
+            <dt>CR</dt><dd class="mono">${f.cr && f.cr.numero ? escapeHtml(f.cr.numero) : '<span class="text-muted">não informado</span>'}</dd>
           </dl>
         </div></div>`;
 
@@ -5809,6 +5809,7 @@ function blocoFiliado(f) {
             ? ' <span class="badge badge-danger">em atraso</span>'
             : ""}
       </dd>
+      <dt>CR</dt><dd class="mono">${f.cr_numero ? escapeHtml(f.cr_numero) : '<span class="text-muted">não informado</span>'}</dd>
       <dt>Participações (12 meses)</dt><dd>${participacoes}</dd>
       <dt>Última participação</dt><dd class="mono">${f.ultima_participacao ? dataBr(f.ultima_participacao) : '—'}</dd>
       <dt>Retrato de</dt><dd class="mono">${f.sincronizado_em ? dataHoraBr(f.sincronizado_em) : '—'}</dd>
