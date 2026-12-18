@@ -36,6 +36,7 @@ FUNCOES_VALIDAS = {
     "resultados": "Resultados",
     "habitualidade": "Habitualidade do Clube",
     "marketplace": "Marketplace",
+    "caixa": "Caixa",
     "testar_pipeline": "Testar Pipeline",
     "status_projeto": "Status do Projeto",
 }

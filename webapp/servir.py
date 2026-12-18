@@ -461,6 +461,10 @@ if __name__ == "__main__":
     print("Migração pausa do envio do Portal:", _migrar_pausa_envio_portal(), flush=True)
     from core.db.migrar_espelho_drive import migrar as _migrar_espelho_drive
     print("Migração cópia de documentos no Drive:", _migrar_espelho_drive(), flush=True)
+    from core.db.migrar_caixa import migrar as _migrar_caixa
+    print("Migração caixa:", _migrar_caixa(), flush=True)
+    from domain.clube_tiro.db.semear_caixa import semear as _semear_caixa
+    print("Itens da comanda no caixa:", _semear_caixa(), flush=True)
     from domain.clube_tiro.db.migrar_tentativa_sincronizacao import migrar as _migrar_tentativa
     print("Migração tentativa da sincronização:", _migrar_tentativa(), flush=True)
     threading.Thread(target=_loop_sincronizacao_habitualidade, daemon=True).start()

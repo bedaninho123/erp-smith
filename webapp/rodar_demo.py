@@ -217,6 +217,56 @@ def _criar_banco_core() -> None:
     _popular_auditoria_demo()
     _popular_dossie_demo()
     _concluir_processo_demo()
+    _popular_caixa_demo()
+
+
+def _popular_caixa_demo() -> None:
+    """Itens da comanda e três vendas de hoje, para o fechamento não abrir
+    vazio."""
+    from datetime import date, timedelta
+
+    from core.motor_caixa import definir_gaveta, listar_itens, pagar_comanda, salvar_comanda
+    from domain.clube_tiro.db.semear_caixa import semear
+
+    semear()
+    definir_gaveta(EMPRESA, 20000, "Gestor de Demonstração")  # fundo de troco
+    ids = {i["nome"]: i["item_id"] for i in listar_itens(EMPRESA)}
+
+    def item(nome, quantidade=1, valor=None):
+        return {"item_id": ids[nome], "quantidade": quantidade, "valor_unitario": valor}
+
+    def pago(caixa, forma, valor):
+        return {"caixa": caixa, "forma": forma, "valor": valor}
+
+    ontem = (date.today() - timedelta(days=1)).isoformat()
+    for nome, socio, itens, pagamentos, dia in [
+        ("Carlos Exemplo", False, [item("Revólver .38 (30 tiros)")],
+         [pago("Loja", "dinheiro", 26000)], ontem),
+        ("Marina Exemplo", True, [item("Munição .40 ou 9 mm (unidade)", 30)],
+         [pago("Loja", "debito", 15900)], ontem),
+        ("Helena Costa", True,
+         [item("Munição .380 (unidade)", 50), item("Alvo papel/metálico", 2)],
+         [pago("Loja", "pix", 25400)], None),
+        ("Visitante Exemplo", False,
+         [item("Pistola .380 (30 tiros)"), item("Consumo na loja / área gourmet", 1, 1200)],
+         [pago("Loja", "debito", 20000), pago("Loja", "dinheiro", 7200)], None),
+        ("Ricardo Exemplo", False,
+         [item("Filiação", 1, 65000), item("Teste de tiro (posse)", 1, 25000)],
+         [pago("Associação", "credito_parcelado", 65000), pago("Loja", "credito_vista", 25000)], None),
+        # Três ainda no balcão.
+        ("João Exemplo", False,
+         [item("Carabina .22 semiautomática (50 tiros)"), item("Alvo papel/metálico", 4)], None, None),
+        ("Paula Exemplo", True,
+         [item("Munição .380 (unidade)", 25), item("Consumo na loja / área gourmet", 1, 850)], None, None),
+        ("André Exemplo", False, [item("Aluguel do estande (1 hora)")], None, None),
+    ]:
+        venda = salvar_comanda(EMPRESA, itens, "Recepção (demonstração)",
+                               cliente_nome=nome, socio=socio,
+                               **({"desconto_tipo": "percentual", "desconto_valor": 1000}
+                                  if nome == "João Exemplo" else {}))
+        if pagamentos:
+            pagar_comanda(EMPRESA, venda, pagamentos, "Recepção (demonstração)", dia=dia)
+    print("  Caixa: comandas pagas (hoje e ontem) e três em aberto")
 
 
 def _concluir_processo_demo() -> None:

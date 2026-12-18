@@ -34,6 +34,7 @@ from atendimento.processar import (
     aprovar_mensagem_pendente, entregar_resposta, rejeitar_mensagem_pendente,
 )
 from core import (
+    motor_caixa,
     motor_checklist,
     motor_convite_usuario,
     motor_conversas,
@@ -1116,6 +1117,128 @@ def processo_concluir(processo_id):
     if saida["status_anterior"] != STATUS_CONCLUIDO:
         _notificar_cliente_mudanca_status(empresa_id, saida["caso_id"])
     return jsonify(ok=True, documento_id=saida["documento_id"])
+
+
+# ---------------------------------------------------------------------
+# Caixa
+#
+# Lançar e ver o dia é da recepção (função "caixa"). Cancelar venda, ver
+# período e mudar preço é do Gestor: quem lança não pode sumir com o
+# lançamento que o Gestor vai conferir.
+# ---------------------------------------------------------------------
+
+@app.route("/api/caixa")
+@login_required
+@funcao_required("caixa")
+def caixa_balcao():
+    empresa_id = empresa_atual()
+    return jsonify(
+        hoje=motor_caixa.hoje_local(),
+        itens=motor_caixa.listar_itens(empresa_id),
+        abertas=motor_caixa.listar_abertas(empresa_id),
+        formas=list(motor_caixa.FORMAS.items()),  # lista: o JSON ordenaria as chaves
+        lista_caixas=list(motor_caixa.CAIXAS),
+        gaveta=motor_caixa.saldo_gaveta(empresa_id),
+    )
+
+
+@app.route("/api/caixa/fechamento")
+@login_required
+@funcao_required("caixa")
+def caixa_fechamento():
+    inicio = request.args.get("inicio") or motor_caixa.hoje_local()
+    # Recepção olha um dia por vez; período é do Gestor.
+    fim = (request.args.get("fim") if session.get("papel") == "Gestor" else None) or inicio
+    try:
+        return jsonify(motor_caixa.fechamento(empresa_atual(), inicio, fim))
+    except ValueError as e:
+        return jsonify(erro=str(e)), 400
+
+
+def _caixa_acao(acao):
+    """Lê o corpo, roda a ação do motor e devolve a comanda atualizada."""
+    corpo = request.get_json(silent=True) or {}
+    try:
+        venda_id = acao(corpo, session.get("usuario_nome", "Painel administrativo"))
+        return jsonify(ok=True, comanda=motor_caixa.obter_comanda(empresa_atual(), venda_id))
+    except (ValueError, AttributeError, TypeError) as e:
+        mensagem = str(e) if isinstance(e, ValueError) else "Dados da comanda inválidos."
+        return jsonify(erro=mensagem), 400
+
+
+@app.route("/api/caixa/comandas", methods=["POST"])
+@app.route("/api/caixa/comandas/<venda_id>", methods=["POST"])
+@login_required
+@funcao_required("caixa")
+def caixa_salvar(venda_id=None):
+    return _caixa_acao(lambda corpo, usuario: motor_caixa.salvar_comanda(
+        empresa_atual(), corpo.get("itens") or [], usuario, venda_id=venda_id,
+        cliente_nome=str(corpo.get("cliente_nome") or ""),
+        socio=corpo.get("socio") is True, versao=corpo.get("versao"),
+        desconto_tipo=corpo.get("desconto_tipo"), desconto_valor=corpo.get("desconto_valor"),
+    ))
+
+
+@app.route("/api/caixa/comandas/<venda_id>/pagar", methods=["POST"])
+@login_required
+@funcao_required("caixa")
+def caixa_pagar(venda_id):
+    def pagar(corpo, usuario):
+        motor_caixa.pagar_comanda(
+            empresa_atual(), venda_id, corpo.get("pagamentos") or [], usuario,
+            dia=str(corpo.get("dia") or ""), versao=corpo.get("versao"))
+        return venda_id
+    return _caixa_acao(pagar)
+
+
+@app.route("/api/caixa/comandas/<venda_id>/cancelar", methods=["POST"])
+@login_required
+@funcao_required("caixa")
+def caixa_cancelar(venda_id):
+    def cancelar(corpo, usuario):
+        motor_caixa.cancelar_venda(
+            empresa_atual(), venda_id, str(corpo.get("motivo") or ""), usuario,
+            gestor=session.get("papel") == "Gestor")
+        return venda_id
+    return _caixa_acao(cancelar)
+
+
+@app.route("/api/caixa/comandas/<venda_id>/reabrir", methods=["POST"])
+@login_required
+@gestor_required
+def caixa_reabrir(venda_id):
+    def reabrir(corpo, usuario):
+        motor_caixa.reabrir_comanda(
+            empresa_atual(), venda_id, str(corpo.get("motivo") or ""), usuario)
+        return venda_id
+    return _caixa_acao(reabrir)
+
+
+@app.route("/api/caixa/gaveta", methods=["POST"])
+@login_required
+@gestor_required
+def caixa_gaveta():
+    corpo = request.get_json(silent=True) or {}
+    try:
+        motor_caixa.definir_gaveta(
+            empresa_atual(), corpo.get("valor"),
+            session.get("usuario_nome", "Painel administrativo"))
+    except ValueError as e:
+        return jsonify(erro=str(e)), 400
+    return jsonify(ok=True, gaveta=motor_caixa.saldo_gaveta(empresa_atual()))
+
+
+@app.route("/api/caixa/itens/<item_id>", methods=["POST"])
+@login_required
+@gestor_required
+def caixa_preco(item_id):
+    corpo = request.get_json(silent=True) or {}
+    try:
+        motor_caixa.atualizar_preco(
+            empresa_atual(), item_id, corpo.get("preco"), corpo.get("preco_socio"))
+    except ValueError as e:
+        return jsonify(erro=str(e)), 400
+    return jsonify(ok=True)
 
 
 # ---------------------------------------------------------------------

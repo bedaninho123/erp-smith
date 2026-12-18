@@ -642,6 +642,7 @@
   .informar-cpf { display: flex; flex-wrap: wrap; gap: var(--e2); }
   .informar-cpf .form-control { max-width: 200px; }
 </style>
+<link rel="stylesheet" href="{{ url_for('static', filename='caixa.css') }}">
 </head>
 <body class="hold-transition sidebar-mini layout-fixed">
 <div class="wrapper">
@@ -771,6 +772,14 @@
           </li>
           {% endif %}
           <li class="nav-header">Clube</li>
+          {% if usuario_papel == 'Gestor' or 'caixa' in funcoes_ativas %}
+          <li class="nav-item">
+            <a href="#" class="nav-link" data-view="caixa" aria-label="Caixa">
+              <i class="nav-icon fas fa-cash-register" aria-hidden="true"></i>
+              <p>Caixa</p>
+            </a>
+          </li>
+          {% endif %}
           {% if usuario_papel == 'Gestor' or 'habitualidade' in funcoes_ativas %}
           <li class="nav-item">
             <a href="#" class="nav-link" data-view="habitualidade" aria-label="Filiados">
@@ -1422,6 +1431,34 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- Caixa do clube. Só a moldura mora aqui; as telas são montadas por
+         static/js/caixa.js. -->
+    <div id="view-caixa" class="view">
+      <div class="content-header">
+        <div class="container-fluid">
+          <div class="cx-barra-topo">
+            <h1 class="m-0">Caixa</h1>
+            <nav class="cx-abas" aria-label="Telas do caixa">
+              <button type="button" data-tela="abertas">Comandas abertas (<span id="cx-n-abertas">0</span>)</button>
+              <button type="button" data-tela="historico">Histórico</button>
+              <button type="button" data-tela="fechamento">Fechamento</button>
+              {% if usuario_papel == 'Gestor' %}<button type="button" data-tela="precos">Preços</button>{% endif %}
+            </nav>
+            <button type="button" class="cx-gaveta ml-auto" id="cx-gaveta" data-acao="gaveta"></button>
+            <button type="button" class="btn btn-primary" data-acao="nova"><i class="fas fa-plus mr-1" aria-hidden="true"></i>Nova comanda</button>
+            <button type="button" class="btn btn-outline-secondary" data-acao="sair" title="Sair do caixa" aria-label="Sair do caixa"><i class="fas fa-right-from-bracket" aria-hidden="true"></i></button>
+          </div>
+        </div>
+      </div>
+      <div class="content">
+        <div class="container-fluid">
+          <div id="cx-aviso" class="cx-aviso" aria-live="polite"></div>
+          <div id="cx-corpo"></div>
+        </div>
+      </div>
+      <dialog id="cx-dialogo"></dialog>
     </div>
 
     <div id="view-tarefas" class="view">
@@ -2289,6 +2326,7 @@
 <!-- Lista de municípios do Brasil (IBGE), só pra sugerir Cidade no
      cadastro de cliente -- ver o comentário no topo do próprio arquivo. -->
 <script src="{{ url_for('static', filename='js/cidades_brasil.js') }}"></script>
+<script src="{{ url_for('static', filename='js/caixa.js') }}"></script>
 
 <script>
 const $ = (sel) => document.querySelector(sel);
@@ -2474,6 +2512,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 function carregarView(viewName) {
+  if (viewName === "caixa") carregarCaixa();
   if (viewName === "inicio") carregarInicio();
   if (viewName === "dashboard") carregarDashboard();
   if (viewName === "aprovacoes") {
