@@ -715,6 +715,8 @@ CREATE TABLE IF NOT EXISTS caixa_venda (
     desconto_valor     INTEGER NOT NULL DEFAULT 0,
     desconto           INTEGER NOT NULL DEFAULT 0,
     desconto_por       TEXT,
+    dinheiro_entregue  INTEGER,
+    troco              INTEGER NOT NULL DEFAULT 0,
     criado_em          TEXT NOT NULL,
     criado_por         TEXT NOT NULL,
     paga_em            TEXT,

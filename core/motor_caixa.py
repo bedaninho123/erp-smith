@@ -2,6 +2,10 @@
 
 Regras que vivem aqui, e nenhuma tela pode reimplementar:
 
+- **O Gestor cadastra item novo** (nome, categoria, caixa, preço) pela
+  aba Preços: categoria nova nasce junto com o primeiro item dela. Item
+  que sai da lista fica desativado, nunca apagado: venda antiga ainda o
+  cita pelo nome.
 - **O preço vem do cadastro**, nunca de quem chama. Só item sem preço
   fixo (despachante, bar, provas) aceita valor digitado.
 - **Cada item sabe de qual caixa é** (Associação ou Loja), e a venda só
@@ -18,6 +22,11 @@ Regras que vivem aqui, e nenhuma tela pode reimplementar:
   que foi pago em dinheiro (em qualquer das duas empresas, é uma gaveta
   só). Nada é guardado: o saldo é sempre calculado, então cancelar ou
   reabrir uma venda o corrige sem ninguém lembrar.
+- **Troco**: quando o cliente paga em dinheiro, a recepção informa quanto
+  ele entregou; o troco é a diferença para o que foi vendido em dinheiro,
+  gravado na venda. Sem valor informado, conta como valor exato. O troco
+  não muda a venda nem o fechamento (venda é o que ficou), só mostra
+  quanto dinheiro entrou e saiu da gaveta.
 - **Dinheiro em centavos** (inteiro).
 - **O dia é o local**, não o UTC (mesma armadilha de motor_tarefas).
 """
@@ -102,6 +111,68 @@ def atualizar_preco(empresa_id: str, item_id: str, preco, preco_socio) -> None:
         con.close()
 
 
+def criar_item(
+    empresa_id: str, nome, categoria, caixa, preco=None, preco_socio=None,
+) -> str:
+    nome = (nome or "").strip() if isinstance(nome, str) else ""
+    categoria = (categoria or "").strip() if isinstance(categoria, str) else ""
+    if not nome or len(nome) > 80:
+        raise VendaInvalida("Informe o nome do item (até 80 letras).")
+    if not categoria or len(categoria) > 40:
+        raise VendaInvalida("Informe a categoria (até 40 letras).")
+    if caixa not in CAIXAS:
+        raise VendaInvalida("Escolha o caixa: Loja ou Associação.")
+    for valor in (preco, preco_socio):
+        if valor is not None:
+            _inteiro(valor, "Preço inválido.")
+    if preco is None and preco_socio is not None:
+        raise VendaInvalida("Preço de sócio exige o preço normal.")
+    con = conectar(empresa_id)
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        # Comparação no Python: o LOWER do SQLite não trata letra com acento
+        # ("Água" e "água" passariam como itens diferentes).
+        existentes = con.execute(
+            "SELECT nome, categoria, ativo FROM caixa_item WHERE empresa_id = ?", (empresa_id,),
+        ).fetchall()
+        # Escreve a categoria como já está cadastrada, para "bar" e "Bar" não virarem duas.
+        for r in existentes:
+            if r["categoria"].casefold() == categoria.casefold():
+                categoria = r["categoria"]
+                break
+        if any(r["ativo"] == "Sim" and r["categoria"] == categoria
+               and r["nome"].casefold() == nome.casefold() for r in existentes):
+            raise VendaInvalida(f"Já existe \"{nome}\" em {categoria}.")
+        ordem = con.execute(
+            "SELECT COALESCE(MAX(ordem), 0) + 1 AS n FROM caixa_item WHERE empresa_id = ?",
+            (empresa_id,),
+        ).fetchone()["n"]
+        item_id = _proximo_id(con, "caixa_item", "item_id", "ITC")
+        con.execute(
+            "INSERT INTO caixa_item (item_id, empresa_id, nome, categoria, caixa, preco, "
+            "preco_socio, ordem) VALUES (?,?,?,?,?,?,?,?)",
+            (item_id, empresa_id, nome, categoria, caixa, preco, preco_socio, ordem),
+        )
+        con.commit()
+        return item_id
+    finally:
+        con.close()
+
+
+def remover_item(empresa_id: str, item_id: str) -> None:
+    con = conectar(empresa_id)
+    try:
+        cursor = con.execute(
+            "UPDATE caixa_item SET ativo = 'Não' WHERE item_id = ? AND empresa_id = ?",
+            (item_id, empresa_id),
+        )
+        if not cursor.rowcount:
+            raise VendaInvalida("Item não encontrado.")
+        con.commit()
+    finally:
+        con.close()
+
+
 def _dia_valido(dia: str) -> str:
     try:
         data = date.fromisoformat(dia)
@@ -135,9 +206,15 @@ def _saldo_gaveta(con, empresa_id: str) -> Optional[dict]:
         "WHERE p.empresa_id = ? AND p.forma = 'dinheiro' AND v.status = 'Paga' "
         "AND v.paga_em > ?", (empresa_id, base["desde"]),
     ).fetchone()["n"]
+    troco = con.execute(
+        "SELECT COALESCE(SUM(troco), 0) AS n FROM caixa_venda "
+        "WHERE empresa_id = ? AND status = 'Paga' AND paga_em > ?", (empresa_id, base["desde"]),
+    ).fetchone()["n"]
     return {
         "valor_inicial": base["valor_inicial"], "desde": base["desde"],
         "definido_por": base["definido_por"], "vendas_dinheiro": vendas,
+        # Entrou o que o cliente entregou e saiu o troco: sobra a venda.
+        "recebido": vendas + troco, "troco": troco,
         "saldo": base["valor_inicial"] + vendas,
     }
 
@@ -313,6 +390,7 @@ def salvar_comanda(
 def pagar_comanda(
     empresa_id: str, venda_id: str, pagamentos: list, usuario: str,
     dia: Optional[str] = None, versao: Optional[int] = None,
+    dinheiro_entregue=None,
 ) -> None:
     """pagamentos: [{caixa, forma, valor}]. A venda conta no dia em que foi
     paga; comanda reaberta para correção continua no dia original."""
@@ -341,6 +419,14 @@ def pagar_comanda(
                     f"Pagamento do caixa {caixa} não confere: o valor a receber é "
                     f"{_reais(devido[caixa])} e o pagamento informado é {_reais(pago[caixa])}."
                 )
+        em_dinheiro = sum(p["valor"] for p in pagamentos if p["forma"] == "dinheiro")
+        entregue, troco = None, 0
+        if em_dinheiro and dinheiro_entregue not in (None, ""):
+            entregue = _inteiro(dinheiro_entregue, "Dinheiro entregue inválido.")
+            if entregue < em_dinheiro:
+                raise VendaInvalida(
+                    f"O cliente entregou {_reais(entregue)}, menos que os {_reais(em_dinheiro)} em dinheiro.")
+            troco = entregue - em_dinheiro
         for p in pagamentos:
             con.execute(
                 "INSERT INTO caixa_pagamento (venda_id, empresa_id, caixa, forma, valor) "
@@ -353,8 +439,8 @@ def pagar_comanda(
             novo_dia = _dia_valido((dia or "").strip() or hoje_local())
         con.execute(
             "UPDATE caixa_venda SET status = 'Paga', dia = ?, paga_em = ?, paga_por = ?, "
-            "versao = versao + 1 WHERE venda_id = ? AND empresa_id = ?",
-            (novo_dia, _agora_precisa(), usuario, venda_id, empresa_id),
+            "dinheiro_entregue = ?, troco = ?, versao = versao + 1 WHERE venda_id = ? AND empresa_id = ?",
+            (novo_dia, _agora_precisa(), usuario, entregue, troco, venda_id, empresa_id),
         )
         con.commit()
     finally:
@@ -386,7 +472,8 @@ def reabrir_comanda(empresa_id: str, venda_id: str, motivo: str, usuario: str) -
             (venda_id, empresa_id),
         )
         con.execute(
-            "UPDATE caixa_venda SET status = 'Aberta', versao = versao + 1 "
+            "UPDATE caixa_venda SET status = 'Aberta', dinheiro_entregue = NULL, troco = 0, "
+            "versao = versao + 1 "
             "WHERE venda_id = ? AND empresa_id = ?", (venda_id, empresa_id),
         )
         con.commit()
@@ -477,11 +564,12 @@ def fechamento(empresa_id: str, inicio: str, fim: str) -> dict:
     vendas = _ler_comandas(empresa_id, "v.status != 'Aberta' AND v.dia BETWEEN ? AND ?", (inicio, fim))
     caixas = {c: {"formas": {f: 0 for f in FORMAS}, "total": 0} for c in CAIXAS}
     categorias, produtos = {}, {}
-    descontos = 0
+    descontos = troco = 0
     for v in vendas:
         if v["status"] != "Paga":
             continue
         descontos += v["desconto"]
+        troco += v["troco"]
         for p in v["pagamentos"]:
             caixas[p["caixa"]]["formas"][p["forma"]] += p["valor"]
             caixas[p["caixa"]]["total"] += p["valor"]
@@ -496,6 +584,7 @@ def fechamento(empresa_id: str, inicio: str, fim: str) -> dict:
         "inicio": inicio, "fim": fim,
         "total": sum(c["total"] for c in caixas.values()),
         "descontos": descontos,
+        "troco": troco,
         "caixas": caixas,
         "categorias": [
             {"caixa": c, "categoria": cat, "valor": valor}

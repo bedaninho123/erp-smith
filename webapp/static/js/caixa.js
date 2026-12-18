@@ -111,7 +111,8 @@ function cxAbrirGaveta() {
   const g = cx.dados.gaveta;
   const conta = g ? `
     <div class="cx-parcial"><span>Valor definido por ${cxEsc(g.definido_por)}, ${dataHoraBr(g.desde)}</span><span>${cxReais(g.valor_inicial)}</span></div>
-    <div class="cx-parcial cx-menos"><span>Vendas em dinheiro desde então</span><span>+ ${cxReais(g.vendas_dinheiro)}</span></div>
+    <div class="cx-parcial cx-menos"><span>Dinheiro recebido dos clientes desde então</span><span>+ ${cxReais(g.recebido)}</span></div>
+    <div class="cx-parcial"><span>Troco devolvido</span><span>− ${cxReais(g.troco)}</span></div>
     <div class="cx-total"><span>Na gaveta agora</span><span>${cxReais(g.saldo)}</span></div>
     <p class="text-muted">Sobe sozinho a cada venda em dinheiro. Se uma venda for cancelada ou corrigida, o valor acompanha.</p>`
     : '<p>Diga quanto dinheiro você deixou na gaveta (por exemplo, o troco). A partir daí o valor acompanha as vendas em dinheiro.</p>';
@@ -426,7 +427,7 @@ function cxAbrirPagamento() {
       <div class="cx-situacao" aria-live="polite"></div>
     </fieldset>`).join("")}
     <div class="row">
-      <div class="col-sm-6"><label for="cx-recebido">Dinheiro entregue (para o troco)</label><input id="cx-recebido" class="form-control" inputmode="decimal" placeholder="opcional"><strong id="cx-troco"></strong></div>
+      <div class="col-sm-6"><label for="cx-recebido">Dinheiro entregue pelo cliente</label><input id="cx-recebido" class="form-control" inputmode="decimal" placeholder="vazio = valor exato"><strong id="cx-troco"></strong></div>
       ${cx.rascunho.paga_em ? "" : `<div class="col-sm-6"><label for="cx-data">Data da venda</label><input id="cx-data" type="date" class="form-control" value="${cx.dados.hoje}" max="${cx.dados.hoje}"></div>`}
     </div>
     <small class="text-danger d-block mt-2" id="cx-erro-dialogo"></small>
@@ -454,8 +455,10 @@ function cxConferir() {
     if (invalido || falta) tudoCerto = false;
   });
   const recebido = cxCentavos(cxEl("cx-recebido").value);
-  cxEl("cx-troco").textContent = recebido && recebido >= dinheiro ? "Troco: " + cxReais(recebido - dinheiro) : "";
-  cxEl("cx-confirmar").disabled = !tudoCerto;
+  const faltaDinheiro = Boolean(recebido) && recebido < dinheiro;
+  cxEl("cx-troco").textContent = !recebido ? "" : !dinheiro ? "Nenhum valor em dinheiro acima." : faltaDinheiro
+    ? "Menos que o valor em dinheiro" : "Troco: " + cxReais(recebido - dinheiro);
+  cxEl("cx-confirmar").disabled = !tudoCerto || faltaDinheiro;
 }
 
 async function cxConfirmarPagamento(botao) {
@@ -467,7 +470,8 @@ async function cxConfirmarPagamento(botao) {
   });
   const data = cxEl("cx-data");
   const d = await cxEnviar(`/api/caixa/comandas/${cx.rascunho.venda_id}/pagar`,
-    { pagamentos, versao: cx.rascunho.versao, dia: data ? data.value : "" });
+    { pagamentos, versao: cx.rascunho.versao, dia: data ? data.value : "",
+      dinheiro_entregue: cxCentavos(cxEl("cx-recebido").value) || null });
   if (d.erro) {
     cxEl("cx-erro-dialogo").textContent = d.erro;
     botao.disabled = false;
@@ -477,7 +481,7 @@ async function cxConfirmarPagamento(botao) {
   cxFechar();
   await cxBuscarDados();
   await cxIr("abertas", true);
-  cxAvisar(`${nome} paga: ${cxReais(d.comanda.total)}.`);
+  cxAvisar(`${nome} paga: ${cxReais(d.comanda.total)}.${d.comanda.troco ? " Troco: " + cxReais(d.comanda.troco) + "." : ""}`);
 }
 
 // ------------------------------------------------- histórico e fechamento
@@ -527,6 +531,7 @@ function cxDetalhe(vendaId) {
       ${v.desconto ? `<tr class="cx-menos"><td>Desconto${v.desconto_tipo === "percentual" ? " " + cxPct(v.desconto_valor) : ""} · dado por ${cxEsc(v.desconto_por)}</td><td class="text-right">− ${cxReais(v.desconto)}</td></tr>` : ""}
       <tr><th>Total</th><th class="text-right">${cxReais(v.total)}</th></tr></tbody></table>
     ${v.pagamentos.map(p => `<div class="cx-parcial"><span>${cxEsc(cx.dados.formas[p.forma])} · ${cxEsc(p.caixa)}</span><span>${cxReais(p.valor)}</span></div>`).join("")}
+    ${v.troco ? `<div class="cx-parcial"><span>Cliente entregou ${cxReais(v.dinheiro_entregue)} · troco</span><span>${cxReais(v.troco)}</span></div>` : ""}
     <div class="cx-botoes">
       <button type="button" class="btn btn-outline-secondary" data-acao="fechar">Fechar</button>
       ${cxGestor() && v.status === "Paga" ? `<button type="button" class="btn btn-outline-secondary" data-acao="cancelar-paga" data-venda="${v.venda_id}">Cancelar venda</button>
@@ -560,6 +565,7 @@ function cxTelaFechamento() {
         <tbody>${Object.entries(cx.dados.formas).map(([k, rot]) => linha(rot, d.caixas[loja].formas[k], d.caixas[assoc].formas[k])).join("")}
           ${linha(`Total (${pagas} comandas)`, d.caixas[loja].total, d.caixas[assoc].total, true)}</tbody>
       </table></div></div>
+    ${d.troco ? `<p>Troco dado no período: <strong>${cxReais(d.troco)}</strong>. O dinheiro da tabela é o valor das vendas, sem o troco.</p>` : ""}
     ${d.descontos ? `<p class="cx-menos">Descontos dados no período: <strong>${cxReais(d.descontos)}</strong>. A tabela acima já está com eles; a lista abaixo mostra o preço cheio.</p>` : ""}
     <div class="card"><div class="card-header"><h3 class="card-title">O que foi vendido</h3></div>
       <div class="card-body">${categorias || '<p class="text-muted mb-0">Nada vendido neste período.</p>'}</div></div>`;
@@ -567,13 +573,83 @@ function cxTelaFechamento() {
 
 // ---------------------------------------------------------------- preços
 function cxTelaPrecos() {
-  cxEl("cx-corpo").innerHTML = `<div class="card"><div class="card-body p-0 table-responsive">
+  cxEl("cx-corpo").innerHTML = `<div class="cx-precos-topo">
+    <p class="text-muted m-0">Preço vazio = digitado na hora de vender (provas, bar com valor variável).</p>
+    <button type="button" class="btn btn-primary" data-acao="novo-item"><i class="fas fa-plus mr-1" aria-hidden="true"></i>Novo item</button>
+  </div><div class="card"><div class="card-body p-0 table-responsive">
     <table class="table table-sm mb-0"><thead><tr><th>Item</th><th>Preço</th><th>Preço de sócio</th><th></th></tr></thead>
     <tbody>${cx.dados.itens.map(i => `<tr data-item="${i.item_id}">
       <td>${cxEsc(i.nome)}<small class="d-block text-muted">${cxEsc(i.categoria)} · ${cxEsc(i.caixa)}</small></td>
       <td><input class="form-control preco" inputmode="decimal" value="${cxCampo(i.preco)}" placeholder="digitado na hora" aria-label="Preço de ${cxEsc(i.nome)}"></td>
       <td><input class="form-control preco-socio" inputmode="decimal" value="${cxCampo(i.preco_socio)}" placeholder="igual" aria-label="Preço de sócio de ${cxEsc(i.nome)}"></td>
-      <td><button type="button" class="btn btn-outline-secondary btn-sm" data-acao="preco">Salvar</button></td></tr>`).join("")}</tbody></table></div></div>`;
+      <td class="text-nowrap"><button type="button" class="btn btn-outline-secondary btn-sm" data-acao="preco">Salvar</button>
+        <button type="button" class="btn btn-link btn-sm text-danger" data-acao="remover-item" data-nome="${cxEsc(i.nome)}">Tirar</button></td></tr>`).join("")}</tbody></table></div></div>`;
+}
+
+function cxAbrirNovoItem() {
+  const categorias = [...new Set(cx.dados.itens.map(i => i.categoria))];
+  const caixaDe = (cat) => (cx.dados.itens.find(i => i.categoria === cat) || {}).caixa || cx.dados.lista_caixas[0];
+  const d = cxDialogo(`<form class="cx-form">
+    <h2>Novo item</h2>
+    <label for="cx-n-nome">Nome</label>
+    <input id="cx-n-nome" class="form-control" autocomplete="off" maxlength="80" placeholder="Ex.: Água, Energético, Prova REINIT">
+    <label for="cx-n-categoria" class="mt-3">Categoria</label>
+    <select id="cx-n-categoria" class="form-control">
+      ${categorias.map(c => `<option>${cxEsc(c)}</option>`).join("")}
+      <option value="__nova">+ Criar categoria nova…</option>
+    </select>
+    <input id="cx-n-categoria-nova" class="form-control mt-2" autocomplete="off" maxlength="40" placeholder="Nome da categoria nova" hidden>
+    <label for="cx-n-caixa" class="mt-3">Entra no caixa</label>
+    <select id="cx-n-caixa" class="form-control">${cx.dados.lista_caixas.map(c => `<option>${cxEsc(c)}</option>`).join("")}</select>
+    <div class="row mt-3">
+      <div class="col-6"><label for="cx-n-preco">Preço</label><input id="cx-n-preco" class="form-control" inputmode="decimal" placeholder="digitado na hora"></div>
+      <div class="col-6"><label for="cx-n-socio">Preço de sócio</label><input id="cx-n-socio" class="form-control" inputmode="decimal" placeholder="igual ao preço"></div>
+    </div>
+    <small class="text-danger d-block mt-2" id="cx-erro-dialogo"></small>
+    <div class="cx-botoes"><button type="button" class="btn btn-outline-secondary" data-acao="fechar">Voltar</button>
+    <button type="submit" class="btn btn-primary">Cadastrar item</button></div></form>`);
+  const categoria = cxEl("cx-n-categoria"), nova = cxEl("cx-n-categoria-nova"), caixa = cxEl("cx-n-caixa");
+  const ajustar = () => {
+    nova.hidden = categoria.value !== "__nova";
+    if (!nova.hidden) nova.focus();
+    else caixa.value = caixaDe(categoria.value);
+  };
+  categoria.addEventListener("change", ajustar);
+  categoria.value = categorias.includes(cx.categoria) ? cx.categoria : categorias[0];
+  caixa.value = caixaDe(categoria.value);
+  cxEl("cx-n-nome").focus();
+  d.querySelector("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const preco = cxCentavos(cxEl("cx-n-preco").value), socio = cxCentavos(cxEl("cx-n-socio").value);
+    if (Number.isNaN(preco) || Number.isNaN(socio)) return cxEl("cx-erro-dialogo").textContent = "Preço inválido. Use por exemplo 12,50.";
+    const r = await cxEnviar("/api/caixa/itens", {
+      nome: cxEl("cx-n-nome").value, caixa: caixa.value,
+      categoria: categoria.value === "__nova" ? nova.value : categoria.value,
+      preco: preco || null, preco_socio: socio || null,
+    });
+    if (r.erro) return cxEl("cx-erro-dialogo").textContent = r.erro;
+    cxFechar();
+    await cxBuscarDados();
+    cxTelaPrecos();
+    cxAvisar("Item cadastrado. Já aparece na comanda.");
+  });
+}
+
+function cxTirarItem(botao) {
+  const linha = botao.closest("tr");
+  const d = cxDialogo(`<form class="cx-form"><h2>Tirar da lista?</h2>
+    <p><strong>${cxEsc(botao.dataset.nome)}</strong> some da comanda. As vendas já feitas continuam no histórico e no fechamento.</p>
+    <small class="text-danger d-block" id="cx-erro-dialogo"></small>
+    <div class="cx-botoes"><button type="button" class="btn btn-outline-secondary" data-acao="fechar">Voltar</button>
+    <button type="submit" class="btn btn-primary">Tirar da lista</button></div></form>`);
+  d.querySelector("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const r = await cxEnviar(`/api/caixa/itens/${linha.dataset.item}/remover`, {});
+    if (r.erro) return cxEl("cx-erro-dialogo").textContent = r.erro;
+    cxFechar();
+    await cxBuscarDados();
+    cxTelaPrecos();
+  });
 }
 
 // --------------------------------------------------------------- eventos
@@ -628,6 +704,8 @@ const cxAcoes = {
   voltar: () => cxIr("abertas"),
   desconto: cxAbrirDesconto,
   gaveta: cxAbrirGaveta,
+  "novo-item": cxAbrirNovoItem,
+  "remover-item": cxTirarItem,
   sair: () => document.querySelector('.nav-link[data-view="inicio"]').click(),
   guardar: async (b) => {
     b.disabled = true;

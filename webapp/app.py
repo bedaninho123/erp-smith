@@ -1186,7 +1186,8 @@ def caixa_pagar(venda_id):
     def pagar(corpo, usuario):
         motor_caixa.pagar_comanda(
             empresa_atual(), venda_id, corpo.get("pagamentos") or [], usuario,
-            dia=str(corpo.get("dia") or ""), versao=corpo.get("versao"))
+            dia=str(corpo.get("dia") or ""), versao=corpo.get("versao"),
+            dinheiro_entregue=corpo.get("dinheiro_entregue"))
         return venda_id
     return _caixa_acao(pagar)
 
@@ -1226,6 +1227,31 @@ def caixa_gaveta():
     except ValueError as e:
         return jsonify(erro=str(e)), 400
     return jsonify(ok=True, gaveta=motor_caixa.saldo_gaveta(empresa_atual()))
+
+
+@app.route("/api/caixa/itens", methods=["POST"])
+@login_required
+@gestor_required
+def caixa_item_novo():
+    corpo = request.get_json(silent=True) or {}
+    try:
+        item_id = motor_caixa.criar_item(
+            empresa_atual(), corpo.get("nome"), corpo.get("categoria"), corpo.get("caixa"),
+            corpo.get("preco"), corpo.get("preco_socio"))
+    except ValueError as e:
+        return jsonify(erro=str(e)), 400
+    return jsonify(ok=True, item_id=item_id)
+
+
+@app.route("/api/caixa/itens/<item_id>/remover", methods=["POST"])
+@login_required
+@gestor_required
+def caixa_item_remover(item_id):
+    try:
+        motor_caixa.remover_item(empresa_atual(), item_id)
+    except ValueError as e:
+        return jsonify(erro=str(e)), 400
+    return jsonify(ok=True)
 
 
 @app.route("/api/caixa/itens/<item_id>", methods=["POST"])

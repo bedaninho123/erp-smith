@@ -250,3 +250,101 @@ def test_gaveta_e_por_empresa_e_so_o_gestor_define(itens, painel, painel_atenden
     assert painel_atendente.post("/api/caixa/gaveta", json={"valor": 1}).status_code == 403
     assert painel_atendente.get("/api/caixa").get_json()["gaveta"]["saldo"] == 5000
     assert painel.post("/api/caixa/gaveta", json={"valor": 0}).get_json()["gaveta"]["saldo"] == 0
+
+
+def test_troco_e_gravado_e_a_gaveta_continua_igual_a_venda(itens):
+    motor_caixa.definir_gaveta(EMPRESA_A, 10000, "Gestor")
+    venda = _abrir(itens, [("Outros", 1, 3500)])
+
+    motor_caixa.pagar_comanda(EMPRESA_A, venda, _pagos([("Loja", "dinheiro", 3500)]), "Recepção",
+                              dinheiro_entregue=5000)
+
+    gaveta = motor_caixa.saldo_gaveta(EMPRESA_A)
+    assert (gaveta["recebido"], gaveta["troco"], gaveta["saldo"]) == (3500 + 1500, 1500, 13500)
+    dia = _hoje()
+    assert dia["troco"] == 1500 and dia["total"] == 3500
+    comanda = dia["vendas"][0]
+    assert (comanda["dinheiro_entregue"], comanda["troco"]) == (5000, 1500)
+
+    motor_caixa.reabrir_comanda(EMPRESA_A, venda, "erro", "Gestor")
+    assert motor_caixa.saldo_gaveta(EMPRESA_A)["troco"] == 0 and _hoje()["troco"] == 0
+
+
+def test_sem_valor_entregue_nao_ha_troco_e_so_dinheiro_conta(itens):
+    sem = _abrir(itens, [("Outros", 1, 1000)])
+    motor_caixa.pagar_comanda(EMPRESA_A, sem, _pagos([("Loja", "dinheiro", 1000)]), "Recepção")
+    pix = _abrir(itens, [("Outros", 1, 1000)])
+    motor_caixa.pagar_comanda(EMPRESA_A, pix, _pagos([("Loja", "pix", 1000)]), "Recepção",
+                              dinheiro_entregue=9999)
+
+    assert _hoje()["troco"] == 0
+
+
+def test_dinheiro_entregue_menor_que_o_devido_e_recusado(itens):
+    venda = _abrir(itens, [("Outros", 1, 1000)])
+    with pytest.raises(VendaInvalida):
+        motor_caixa.pagar_comanda(EMPRESA_A, venda, _pagos([("Loja", "dinheiro", 1000)]), "Recepção",
+                                  dinheiro_entregue=900)
+    assert motor_caixa.obter_comanda(EMPRESA_A, venda)["status"] == "Aberta"
+
+
+def test_item_novo_aparece_na_lista_e_pode_ser_vendido(itens):
+    antes = len(motor_caixa.listar_itens(EMPRESA_A))
+    agua = motor_caixa.criar_item(EMPRESA_A, "  Água  ", "bar e loja", "Loja", 400, 350)
+    prova = motor_caixa.criar_item(EMPRESA_A, "Prova REINIT", "Provas e campeonatos", "Loja")
+    nova = motor_caixa.criar_item(EMPRESA_A, "Boné", "Brindes", "Loja", 5000)
+
+    itens = {i["item_id"]: i for i in motor_caixa.listar_itens(EMPRESA_A)}
+    assert len(itens) == antes + 3
+    assert itens[agua]["nome"] == "Água" and itens[agua]["categoria"] == "Bar e loja"
+    assert itens[prova]["preco"] is None and itens[nova]["categoria"] == "Brindes"
+
+    venda = motor_caixa.salvar_comanda(
+        EMPRESA_A, [{"item_id": agua, "quantidade": 2, "valor_unitario": 1}, {"item_id": prova, "quantidade": 1, "valor_unitario": 12000}],
+        "Recepção", cliente_nome="Teste")
+    assert motor_caixa.obter_comanda(EMPRESA_A, venda)["total"] == 800 + 12000
+
+
+@pytest.mark.parametrize("campos", [
+    dict(nome="", categoria="Bar e loja", caixa="Loja"),
+    dict(nome="X", categoria="", caixa="Loja"),
+    dict(nome="X", categoria="Bar e loja", caixa="Outra"),
+    dict(nome="X", categoria="Bar e loja", caixa="Loja", preco=-5),
+    dict(nome="X", categoria="Bar e loja", caixa="Loja", preco=1.5),
+    dict(nome="X", categoria="Bar e loja", caixa="Loja", preco_socio=300),
+])
+def test_item_novo_invalido(itens, campos):
+    with pytest.raises(VendaInvalida):
+        motor_caixa.criar_item(EMPRESA_A, **campos)
+
+
+def test_item_repetido_na_mesma_categoria_e_recusado(itens):
+    motor_caixa.criar_item(EMPRESA_A, "Água", "Bar e loja", "Loja", 400)
+    with pytest.raises(VendaInvalida):
+        motor_caixa.criar_item(EMPRESA_A, "água", "BAR E LOJA", "Loja", 500)
+
+
+def test_item_removido_some_da_lista_mas_a_venda_antiga_continua(itens):
+    agua = motor_caixa.criar_item(EMPRESA_A, "Água", "Bar e loja", "Loja", 400)
+    venda = _vender_ids(agua)
+    motor_caixa.remover_item(EMPRESA_A, agua)
+
+    assert agua not in {i["item_id"] for i in motor_caixa.listar_itens(EMPRESA_A)}
+    assert _hoje()["produtos"][0]["nome"] == "Água"
+    with pytest.raises(VendaInvalida):
+        motor_caixa.salvar_comanda(EMPRESA_A, [{"item_id": agua, "quantidade": 1, "valor_unitario": 1}], "Recepção")
+
+
+def test_item_e_por_empresa_e_so_o_gestor_cadastra(itens, painel, painel_atendente):
+    assert painel_atendente.post("/api/caixa/itens", json={"nome": "X"}).status_code == 403
+    r = painel.post("/api/caixa/itens", json={"nome": "Água", "categoria": "Bar e loja", "caixa": "Loja", "preco": 400})
+    assert r.status_code == 200
+    assert not [i for i in motor_caixa.listar_itens(EMPRESA_B) if i["nome"] == "Água"]
+    assert painel_atendente.post(f"/api/caixa/itens/{r.get_json()['item_id']}/remover").status_code == 403
+
+
+def _vender_ids(item_id):
+    venda = motor_caixa.salvar_comanda(
+        EMPRESA_A, [{"item_id": item_id, "quantidade": 1, "valor_unitario": 1}], "Recepção", cliente_nome="Teste")
+    motor_caixa.pagar_comanda(EMPRESA_A, venda, _pagos([("Loja", "pix", 400)]), "Recepção")
+    return venda

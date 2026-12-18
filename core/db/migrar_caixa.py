@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS caixa_venda (
     desconto_valor     INTEGER NOT NULL DEFAULT 0,
     desconto           INTEGER NOT NULL DEFAULT 0,
     desconto_por       TEXT,
+    dinheiro_entregue  INTEGER,
+    troco              INTEGER NOT NULL DEFAULT 0,
     criado_em          TEXT NOT NULL,
     criado_por         TEXT NOT NULL,
     paga_em            TEXT,
@@ -84,7 +86,16 @@ def migrar() -> str:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'caixa_venda'"
         ).fetchone()
         con.executescript(TABELAS)
+        # Tabela que já existia em produção sem as colunas do troco.
+        colunas = {r[1] for r in con.execute("PRAGMA table_info(caixa_venda)")}
+        novas = []
+        for coluna, ddl in (("dinheiro_entregue", "INTEGER"), ("troco", "INTEGER NOT NULL DEFAULT 0")):
+            if coluna not in colunas:
+                con.execute(f"ALTER TABLE caixa_venda ADD COLUMN {coluna} {ddl}")
+                novas.append(coluna)
         con.commit()
+        if novas:
+            return "colunas do troco criadas"
         return "nada a fazer" if existia else "tabelas do caixa criadas"
     finally:
         con.close()

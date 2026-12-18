@@ -142,3 +142,6 @@ body:has(#view-caixa.active) .content-wrapper { margin: 0 !important; background
   #view-caixa .content-header, .cx-noprint, .cx-aviso { display: none !important; }
   .cx-barra { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+.cx-precos-topo { display: flex; justify-content: space-between; align-items: center; gap: var(--e3); margin-bottom: var(--e4); }
+#view-caixa select.form-control { color: var(--tinta); }
